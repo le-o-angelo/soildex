@@ -7,9 +7,11 @@ from pydantic import BaseModel
 
 app = FastAPI(title="Soil Quality Rating API")
 
+
 @app.get("/")
 def health_check():
     return {"status": "ok", "service": "SoilDex API"}
+
 
 # Allow your Flutter Web/Mobile app to connect without browser security blocks
 app.add_middleware(
@@ -36,7 +38,7 @@ CROP_TO_CATEGORY = {
     "sorghum": "cereal",
     "batad": "cereal",  # Native sorghum
     "adlai": "cereal",  # Job's tears (heirloom grain)
-    # Legumes
+    # Legumes & Tree/Pod Crops
     "soybean": "legume",
     "chickpea": "legume",
     "lentil": "legume",
@@ -55,6 +57,8 @@ CROP_TO_CATEGORY = {
     "kadyos": "legume",
     "peanut": "legume",
     "mani": "legume",
+    "cacao": "legume",
+    "kakaw": "legume",
     # Vegetables (including traditional root crops and gourds)
     "tomato": "vegetable",
     "kamatis": "vegetable",
@@ -116,6 +120,7 @@ def predict_for_category(data: SoilInput, category: str) -> float:
     score = float(model.predict(row)[0])
     return round(score * 100, 1)  # Convert 0.0-1.0 to 0-100%
 
+
 def score_to_grade(score: float) -> str:
     if score >= 85:
         return "A"
@@ -156,6 +161,14 @@ def build_remediation_tip(data: SoilInput) -> str:
 
 @app.post("/rate-soil")
 def rate_soil(data: SoilInput):
+    category_scores = {
+        cat: predict_for_category(data, cat)
+        for cat in ["cereal", "legume", "vegetable"]
+    }
+    general_score = round(sum(category_scores.values()) / len(category_scores), 1)
+    general_grade = score_to_grade(general_score)
+    tip = build_remediation_tip(data)
+
     # MODE 1: User selected a specific plant
     if data.plant and data.plant.strip():
         clean_plant = data.plant.strip().lower()
@@ -169,17 +182,16 @@ def rate_soil(data: SoilInput):
                 )
             }
 
-        score = predict_for_category(data, category)
+        score = category_scores[category]
 
-        tip = build_remediation_tip(data)
-
-        # Inside MODE 1 return dict:
         return {
             "mode": "plant_specific",
             "plant": data.plant,
             "category_used": category,
             "rating_percent": score,
             "grade": score_to_grade(score),
+            "general_rating_percent": general_score,
+            "general_grade": general_grade,
             "status": (
                 "Optimal"
                 if score >= 75
@@ -189,23 +201,20 @@ def rate_soil(data: SoilInput):
         }
 
     # MODE 2: General soil quality (no plant chosen)
-    scores = {
-        cat: predict_for_category(data, cat)
-        for cat in ["cereal", "legume", "vegetable"]
-    }
-    avg_score = round(sum(scores.values()) / len(scores), 1)
-    best_category = max(scores, key=scores.get)
+    best_category = max(category_scores, key=category_scores.get)
 
     return {
-            "mode": "general",
-            "rating_percent": avg_score,
-            "grade": score_to_grade(avg_score),
-            "best_suited_for": best_category,
-            "breakdown": scores,
-            "status": (
-                "Optimal"
-                if avg_score >= 75
-                else ("Moderate" if avg_score >= 50 else "Poor")
-            ),
-            "remediation_tip": tip,
-        }
+        "mode": "general",
+        "rating_percent": general_score,
+        "grade": general_grade,
+        "general_rating_percent": general_score,
+        "general_grade": general_grade,
+        "best_suited_for": best_category,
+        "breakdown": category_scores,
+        "status": (
+            "Optimal"
+            if general_score >= 75
+            else ("Moderate" if general_score >= 50 else "Poor")
+        ),
+        "remediation_tip": tip,
+    }

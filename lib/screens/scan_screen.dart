@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
 import '../models/mock_data.dart';
 import 'report_screen.dart';
@@ -22,6 +25,8 @@ class _ScanScreenState extends State<ScanScreen> {
   // Null until the user picks a crop from the dropdown.
   String? _crop;
 
+  bool _isSubmitting = false;
+
   // These switches stand in for a real Bluetooth probe and camera.
   bool _probeConnected = false;
   bool _photoCaptured = false;
@@ -35,7 +40,10 @@ class _ScanScreenState extends State<ScanScreen> {
     super.dispose();
   }
 
-  void _runScan() {
+  Future<void> _runScan() async {
+    if (_isSubmitting) {
+      return;
+    }
     if (!(_formKey.currentState?.validate() ?? false)) {
       return;
     }
@@ -53,24 +61,112 @@ class _ScanScreenState extends State<ScanScreen> {
       return;
     }
 
-    final scan = diagnoseScan(
-      cropName: crop,
-      ph: double.parse(_phController.text.trim()),
-      ec: double.parse(_ecController.text.trim()),
-      moisture: double.parse(_moistureController.text.trim()),
-      temperature: double.parse(_temperatureController.text.trim()),
-      photoCaptured: _photoCaptured,
-    );
-    saveScan(scan);
+    final ph = double.parse(_phController.text.trim());
+    final ec = double.parse(_ecController.text.trim());
+    final moisture = double.parse(_moistureController.text.trim());
+    final temperature = double.parse(_temperatureController.text.trim());
 
-    // Clear the stack so the dashboard built afterwards includes this scan.
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute<void>(
-        builder: (context) => ReportScreen(scan: scan),
-      ),
-      (route) => false,
-    );
+    setState(() => _isSubmitting = true);
+
+    try {
+      final response = await http
+          .post(
+            Uri.parse('http://127.0.0.1:8000/rate-soil'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'ph': ph,
+              'ec': ec,
+              'moisture': moisture,
+              'temperature': temperature,
+              'plant': crop.toLowerCase(),
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (!mounted) {
+        return;
+      }
+
+      if (response.statusCode != 200) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('API error (${response.statusCode}): ${response.body}'),
+          ),
+        );
+        return;
+      }
+
+      final Map<String, dynamic> data =
+          jsonDecode(response.body) as Map<String, dynamic>;
+
+      if (data['error'] != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(data['error'].toString()),
+          ),
+        );
+        return;
+      }
+
+      final String grade = (data['grade'] ?? 'N/A').toString();
+      final String ratingPercent = (data['rating_percent'] ?? '').toString();
+      final String generalGrade = (data['general_grade'] ?? 'N/A').toString();
+      final String generalPercent =
+          (data['general_rating_percent'] ?? '').toString();
+      final String tip = (data['remediation_tip'] ??
+              'Sensor readings look balanced within general ranges; maintain regular monitoring.')
+          .toString();
+
+      final String generalGradeDisplay = generalPercent.isNotEmpty
+          ? '$generalGrade ($generalPercent%)'
+          : generalGrade;
+
+      final String cropGradeDisplay = ratingPercent.isNotEmpty
+          ? '$grade ($ratingPercent%)'
+          : grade;
+
+      final String textureDisplay = _photoCaptured
+          ? (moisture >= 50
+              ? 'Moist fine-textured / loam-like (simulated)'
+              : 'Drier coarse-textured / sandy-loam (simulated)')
+          : 'Not captured';
+
+      final scan = SoilScan(
+        cropName: crop,
+        scannedAt: DateTime.now(),
+        ph: ph,
+        ec: ec,
+        moisture: moisture,
+        temperature: temperature,
+        generalGrade: generalGradeDisplay,
+        cropRelativeGrade: cropGradeDisplay,
+        visualSoilClass: textureDisplay,
+        remediationTip: tip,
+      );
+
+      saveScan(scan);
+
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute<void>(
+          builder: (context) => ReportScreen(scan: scan),
+        ),
+        (route) => false,
+      );
+    } catch (e) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not reach backend at 127.0.0.1:8000 ($e)'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
+    }
   }
 
   @override
@@ -202,8 +298,8 @@ class _ScanScreenState extends State<ScanScreen> {
                 ),
                 const SizedBox(height: 16),
                 ElevatedButton(
-                  onPressed: _runScan,
-                  child: const Text('Run Diagnostic Scan'),
+                  onPressed: _isSubmitting ? null : _runScan,
+                  child: Text(_isSubmitting ? 'Scanning...' : 'Run Diagnostic Scan'),
                 ),
               ],
             ),
