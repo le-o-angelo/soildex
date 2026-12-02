@@ -6,14 +6,50 @@ import '../services/api_service.dart';
 import '../theme/soil_theme.dart';
 
 void showSoilMessage(BuildContext context, String message) {
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        backgroundColor: Colors.green.shade800,
+        content: Row(
+          children: [
+            const Icon(Icons.check_circle_outline, color: Colors.white),
+            const SizedBox(width: 10),
+            Expanded(child: Text(message)),
+          ],
+        ),
+      ),
+    );
 }
 
-void showSoilError(BuildContext context, Object error) {
+void showSoilError(
+  BuildContext context,
+  Object error, {
+  VoidCallback? onRetry,
+}) {
   final message = error is ApiException
       ? error.message
       : 'Something went wrong. $error';
-  showSoilMessage(context, message);
+  final isValidationError =
+      error is ApiException &&
+      (error.statusCode == 400 || error.statusCode == 422);
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        backgroundColor: isValidationError
+            ? Colors.orange.shade900
+            : Colors.red.shade800,
+        content: Text(message),
+        action: onRetry == null
+            ? null
+            : SnackBarAction(
+                label: 'Retry',
+                textColor: Colors.white,
+                onPressed: onRetry,
+              ),
+      ),
+    );
 }
 
 Future<void> logOut(BuildContext context) async {
@@ -109,7 +145,7 @@ class RoleBadge extends StatelessWidget {
     final label = switch (role) {
       'admin' => 'Admin',
       'expert' => 'Expert',
-      _ => 'Farmer',
+      _ => 'User',
     };
     final color = isAdmin ? soilForest : soilSage;
     return Container(

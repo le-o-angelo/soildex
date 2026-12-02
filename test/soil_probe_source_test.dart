@@ -69,6 +69,37 @@ void main() {
     expect(scan.reviewNotes, 'Verified with the field reading.');
   });
 
+  test('admin scan records retain submitter attribution', () {
+    final scan = SoilScanRecord.fromJson({
+      'id': 42,
+      'submitter_username': 'field_user',
+      'submitter_email': 'field_user@example.com',
+    });
+
+    expect(scan.ownerName, 'field_user');
+    expect(scan.ownerEmail, 'field_user@example.com');
+  });
+
+  test('audit log records parse transaction details', () {
+    final entry = AuditLogRecord.fromJson({
+      'id': 7,
+      'actor_id': 3,
+      'actor_email': 'admin@example.com',
+      'actor_role': 'admin',
+      'action': 'ADMIN_SCAN_OVERRIDE',
+      'target_type': 'soil_scan',
+      'target_id': 42,
+      'details': '{"before":{"ph":5.1},"after":{"ph":6.2}}',
+      'created_at': '2026-12-03T02:05:00+00:00',
+    });
+
+    expect(entry.actorEmail, 'admin@example.com');
+    expect(entry.action, 'ADMIN_SCAN_OVERRIDE');
+    expect(entry.targetId, 42);
+    expect(entry.details, contains('"before"'));
+    expect(entry.createdAt, DateTime.parse('2026-12-03T02:05:00+00:00'));
+  });
+
   test('only personal scans with valid coordinates can be resubmitted', () {
     final personalScan = SoilScanRecord.fromJson({
       'id': 42,

@@ -11,6 +11,7 @@ import '../services/api_service.dart';
 import '../services/ble_soil_probe_source.dart';
 import '../services/manual_soil_probe_source.dart';
 import '../services/soil_probe_source.dart';
+import '../widgets/soil_widgets.dart';
 import 'report_screen.dart';
 
 enum _ScanInputMode { manual, bleProbe }
@@ -326,11 +327,11 @@ class _ScanScreenState extends State<ScanScreen> {
       return;
     }
     if (submitForReview && !_hasValidCoordinates) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Add valid latitude and longitude coordinates before submitting for expert evaluation.',
-          ),
+      showSoilError(
+        context,
+        const ApiException(
+          'Valid GPS coordinates are required before submitting for expert review.',
+          statusCode: 422,
         ),
       );
       return;
@@ -434,15 +435,28 @@ class _ScanScreenState extends State<ScanScreen> {
 
       Navigator.pushAndRemoveUntil(
         context,
-        MaterialPageRoute<void>(builder: (context) => ReportScreen(scan: scan)),
+        MaterialPageRoute<void>(
+          builder: (context) => ReportScreen(
+            scan: scan,
+            transactionMessage: submitForReview
+                ? 'Submitted for expert review'
+                : 'Scan saved privately to My Logs',
+          ),
+        ),
         (route) => false,
       );
     } catch (e) {
       if (!mounted) {
         return;
       }
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Could not submit scan: $e')));
+      showSoilError(
+        context,
+        e,
+        onRetry: () => _runScan(submitForReview: submitForReview),
+      );
+      if (e is ApiException && e.statusCode == 401) {
+        await logOut(context);
+      }
     } finally {
       if (mounted) {
         setState(() => _isSubmitting = false);
@@ -744,7 +758,13 @@ class _ScanScreenState extends State<ScanScreen> {
                               _latestBleReading == null)
                       ? null
                       : () => _runScan(submitForReview: false),
-                  icon: const Icon(Icons.save_outlined),
+                  icon: _isSubmitting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.save_outlined),
                   label: Text(
                     _isSubmitting ? 'Saving…' : 'Save to My Logs (Private)',
                   ),
@@ -758,7 +778,13 @@ class _ScanScreenState extends State<ScanScreen> {
                               _latestBleReading == null)
                       ? null
                       : () => _runScan(submitForReview: true),
-                  icon: const Icon(Icons.fact_check_outlined),
+                  icon: _isSubmitting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.fact_check_outlined),
                   label: Text(
                     _isSubmitting
                         ? 'Submitting…'

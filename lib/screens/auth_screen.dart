@@ -20,6 +20,8 @@ class _AuthScreenState extends State<AuthScreen> {
 
   late bool _isRegistering;
   bool _isSubmitting = false;
+  String? _error;
+  bool _validationError = false;
 
   @override
   void initState() {
@@ -40,7 +42,10 @@ class _AuthScreenState extends State<AuthScreen> {
       return;
     }
 
-    setState(() => _isSubmitting = true);
+    setState(() {
+      _isSubmitting = true;
+      _error = null;
+    });
     try {
       final username = _usernameController.text.trim();
       if (_isRegistering) {
@@ -59,6 +64,18 @@ class _AuthScreenState extends State<AuthScreen> {
       if (!mounted) {
         return;
       }
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.green.shade800,
+            content: Text(
+              _isRegistering
+                  ? 'Account created successfully'
+                  : 'Signed in successfully',
+            ),
+          ),
+        );
       Navigator.pushAndRemoveUntil(
         context,
         MaterialPageRoute<void>(builder: (context) => const DashboardScreen()),
@@ -69,9 +86,12 @@ class _AuthScreenState extends State<AuthScreen> {
         return;
       }
       final message = error is ApiException ? error.message : error.toString();
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(message)));
+      setState(() {
+        _error = message;
+        _validationError =
+            error is ApiException &&
+            (error.statusCode == 400 || error.statusCode == 422);
+      });
     } finally {
       if (mounted) {
         setState(() => _isSubmitting = false);
@@ -113,6 +133,38 @@ class _AuthScreenState extends State<AuthScreen> {
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 28),
+                if (_error != null) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color:
+                          (_validationError
+                                  ? Colors.orange.shade100
+                                  : Colors.red.shade100)
+                              .withValues(alpha: 0.75),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          _validationError
+                              ? Icons.warning_amber_outlined
+                              : Icons.error_outline,
+                          color: _validationError
+                              ? Colors.orange.shade900
+                              : Colors.red.shade800,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(child: Text(_error!)),
+                        TextButton(
+                          onPressed: _isSubmitting ? null : _submit,
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 TextFormField(
                   controller: _usernameController,
                   textInputAction: _isRegistering
@@ -192,6 +244,7 @@ class _AuthScreenState extends State<AuthScreen> {
                       ? null
                       : () => setState(() {
                           _isRegistering = !_isRegistering;
+                          _error = null;
                         }),
                   child: Text(
                     _isRegistering

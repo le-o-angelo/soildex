@@ -169,17 +169,98 @@ class ApiService {
     );
     final body = _decodeBody(response);
     if (body is! List) {
-      throw const ApiException('Unexpected pending review list from the server.');
+      throw const ApiException(
+        'Unexpected pending review list from the server.',
+      );
     }
     return body
         .map((item) => SoilScanRecord.fromJson(item as Map<String, dynamic>))
         .toList();
   }
 
+  Future<NotificationFeed> fetchNotifications() async {
+    final response = await _send(
+      () => http.get(
+        Uri.parse('${ApiConfig.baseUrl}/notifications'),
+        headers: _headers(),
+      ),
+    );
+    return NotificationFeed.fromJson(_decodeMap(response));
+  }
+
+  Future<SoilNotification> markNotificationRead(int notificationId) async {
+    final response = await _send(
+      () => http.patch(
+        Uri.parse('${ApiConfig.baseUrl}/notifications/$notificationId/read'),
+        headers: _headers(),
+      ),
+    );
+    return SoilNotification.fromJson(_decodeMap(response));
+  }
+
+  Future<void> markAllNotificationsRead() async {
+    await _send(
+      () => http.patch(
+        Uri.parse('${ApiConfig.baseUrl}/notifications/read-all'),
+        headers: _headers(),
+      ),
+    );
+  }
+
+  Future<IssueReport> createIssue({
+    required String category,
+    required String description,
+    int? scanId,
+  }) async {
+    final response = await _send(
+      () => http.post(
+        Uri.parse('${ApiConfig.baseUrl}/issues'),
+        headers: _headers(),
+        body: jsonEncode({
+          'category': category,
+          'description': description,
+          'scan_id': ?scanId,
+        }),
+      ),
+    );
+    return IssueReport.fromJson(_decodeMap(response));
+  }
+
+  Future<List<IssueReport>> fetchIssues() async {
+    final response = await _send(
+      () => http.get(
+        Uri.parse('${ApiConfig.baseUrl}/issues'),
+        headers: _headers(),
+      ),
+    );
+    final body = _decodeBody(response);
+    if (body is! List) {
+      throw const ApiException('Unexpected issue list from the server.');
+    }
+    return body
+        .map((item) => IssueReport.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<IssueReport> resolveIssue({
+    required int issueId,
+    required String resolutionNotes,
+  }) async {
+    final response = await _send(
+      () => http.patch(
+        Uri.parse('${ApiConfig.baseUrl}/issues/$issueId/resolve'),
+        headers: _headers(),
+        body: jsonEncode({'resolution_notes': resolutionNotes}),
+      ),
+    );
+    return IssueReport.fromJson(_decodeMap(response));
+  }
+
   Future<SoilScanRecord> reviewScan({
     required int scanId,
     required String status,
     String? reviewNotes,
+    String? rejectionReason,
   }) async {
     final response = await _send(
       () => http.patch(
@@ -188,6 +269,7 @@ class ApiService {
         body: jsonEncode({
           'status': status,
           'review_notes': reviewNotes,
+          'rejection_reason': ?rejectionReason,
         }),
       ),
     );
@@ -197,12 +279,9 @@ class ApiService {
   Future<List<HeatmapScan>> fetchCabadbaranHeatmap({
     double radiusKm = 25,
   }) async {
-    final uri = Uri.parse('${ApiConfig.baseUrl}/heatmap/cabadbaran').replace(
-      queryParameters: {'radius_km': '$radiusKm'},
-    );
-    final response = await _send(
-      () => http.get(uri, headers: _headers()),
-    );
+    final uri = Uri.parse('${ApiConfig.baseUrl}/heatmap/cabadbaran')
+        .replace(queryParameters: {'radius_km': '$radiusKm'});
+    final response = await _send(() => http.get(uri, headers: _headers()));
     final body = _decodeBody(response);
     if (body is! List) {
       throw const ApiException('Unexpected heatmap data from the server.');
@@ -225,6 +304,49 @@ class ApiService {
     }
     return body
         .map((item) => UserProfile.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<SoilScanRecord>> fetchAdminScans() async {
+    final response = await _send(
+      () => http.get(
+        Uri.parse('${ApiConfig.baseUrl}/admin/scans'),
+        headers: _headers(),
+      ),
+    );
+    final body = _decodeBody(response);
+    if (body is! List) {
+      throw const ApiException('Unexpected admin scan list from the server.');
+    }
+    return body
+        .map((item) => SoilScanRecord.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<SoilScanRecord> overrideScan({
+    required int scanId,
+    required Map<String, Object?> values,
+  }) async {
+    final response = await _send(
+      () => http.patch(
+        Uri.parse('${ApiConfig.baseUrl}/admin/scans/$scanId/override'),
+        headers: _headers(),
+        body: jsonEncode(values),
+      ),
+    );
+    return SoilScanRecord.fromJson(_decodeMap(response));
+  }
+
+  Future<List<AuditLogRecord>> fetchAuditLogs({int limit = 1000}) async {
+    final uri = Uri.parse('${ApiConfig.baseUrl}/admin/audit-logs')
+        .replace(queryParameters: {'limit': '$limit'});
+    final response = await _send(() => http.get(uri, headers: _headers()));
+    final body = _decodeBody(response);
+    if (body is! List) {
+      throw const ApiException('Unexpected audit log list from the server.');
+    }
+    return body
+        .map((item) => AuditLogRecord.fromJson(item as Map<String, dynamic>))
         .toList();
   }
 

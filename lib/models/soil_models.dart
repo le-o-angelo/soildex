@@ -43,7 +43,7 @@ class UserProfile {
   String get roleLabel => switch (role) {
     'admin' => 'Admin',
     'expert' => 'Expert',
-    _ => 'Farmer',
+    _ => 'User',
   };
 
   factory UserProfile.fromJson(Map<String, dynamic> json) {
@@ -51,7 +51,7 @@ class UserProfile {
       id: _asInt(json['id']),
       username: (json['username'] ?? json['full_name'] ?? '').toString(),
       email: (json['email'] ?? '').toString(),
-      role: (json['role'] ?? 'farmer').toString(),
+      role: (json['role'] ?? 'user').toString(),
       createdAt: _asDate(json['created_at']),
     );
   }
@@ -130,6 +130,32 @@ class SoilScanRecord {
   bool get canSubmitForReview =>
       status == 'personal_only' && hasValidCoordinates;
 
+  SoilScanRecord withOwnerDetailsFrom(SoilScanRecord source) {
+    return SoilScanRecord(
+      id: id,
+      userId: userId,
+      cropName: cropName,
+      ph: ph,
+      ec: ec,
+      moisture: moisture,
+      temperature: temperature,
+      visualSoilClass: visualSoilClass,
+      generalGrade: generalGrade,
+      generalRatingPercent: generalRatingPercent,
+      cropRelativeGrade: cropRelativeGrade,
+      cropRelativePercent: cropRelativePercent,
+      remediationTip: remediationTip,
+      createdAt: createdAt,
+      ownerName: ownerName ?? source.ownerName,
+      ownerEmail: ownerEmail ?? source.ownerEmail,
+      status: status,
+      latitude: latitude,
+      longitude: longitude,
+      reviewNotes: reviewNotes,
+      reviewedAt: reviewedAt,
+    );
+  }
+
   factory SoilScanRecord.fromJson(Map<String, dynamic> json) {
     final result = json['result'] is Map<String, dynamic>
         ? json['result'] as Map<String, dynamic>
@@ -143,7 +169,9 @@ class SoilScanRecord {
     final cropGrade =
         json['crop_relative_grade'] ?? result['grade'] ?? generalGrade;
     final cropRating =
-        json['crop_relative_percent'] ?? result['rating_percent'] ?? generalRating;
+        json['crop_relative_percent'] ??
+        result['rating_percent'] ??
+        generalRating;
 
     return SoilScanRecord(
       id: _asInt(json['id']),
@@ -159,16 +187,177 @@ class SoilScanRecord {
       generalRatingPercent: _asDouble(generalRating),
       cropRelativeGrade: (cropGrade ?? '').toString(),
       cropRelativePercent: _asDouble(cropRating),
-      remediationTip: (json['remediation_tip'] ?? result['remediation_tip'] ?? '')
-          .toString(),
+      remediationTip:
+          (json['remediation_tip'] ?? result['remediation_tip'] ?? '')
+              .toString(),
       createdAt: _asDate(json['created_at']) ?? DateTime.now(),
-      ownerName: (json['owner_name'] ?? json['username'])?.toString(),
-      ownerEmail: (json['owner_email'] ?? json['email'])?.toString(),
+      ownerName:
+          (json['owner_name'] ?? json['submitter_username'] ?? json['username'])
+              ?.toString(),
+      ownerEmail:
+          (json['owner_email'] ?? json['submitter_email'] ?? json['email'])
+              ?.toString(),
       status: (json['submission_status'] ?? json['status'])?.toString(),
       latitude: _asNullableDouble(json['latitude']),
       longitude: _asNullableDouble(json['longitude']),
       reviewNotes: json['review_notes']?.toString(),
       reviewedAt: _asDate(json['reviewed_at']),
+    );
+  }
+}
+
+class AuditLogRecord {
+  const AuditLogRecord({
+    required this.id,
+    required this.action,
+    required this.targetType,
+    required this.createdAt,
+    this.actorId,
+    this.actorEmail,
+    this.actorRole,
+    this.targetId,
+    this.details,
+  });
+
+  final int id;
+  final int? actorId;
+  final String? actorEmail;
+  final String? actorRole;
+  final String action;
+  final String targetType;
+  final int? targetId;
+  final String? details;
+  final DateTime createdAt;
+
+  factory AuditLogRecord.fromJson(Map<String, dynamic> json) {
+    return AuditLogRecord(
+      id: _asInt(json['id']),
+      actorId: _asNullableInt(json['actor_id']),
+      actorEmail: json['actor_email']?.toString(),
+      actorRole: json['actor_role']?.toString(),
+      action: (json['action'] ?? '').toString(),
+      targetType: (json['target_type'] ?? '').toString(),
+      targetId: _asNullableInt(json['target_id']),
+      details: json['details']?.toString(),
+      createdAt: _asDate(json['created_at']) ?? DateTime.now(),
+    );
+  }
+}
+
+class SoilNotification {
+  const SoilNotification({
+    required this.id,
+    required this.eventType,
+    required this.title,
+    required this.message,
+    required this.isRead,
+    required this.createdAt,
+    this.actionRoute,
+    this.referenceId,
+  });
+
+  final int id;
+  final String eventType;
+  final String title;
+  final String message;
+  final bool isRead;
+  final DateTime createdAt;
+  final String? actionRoute;
+  final int? referenceId;
+
+  SoilNotification copyWith({bool? isRead}) {
+    return SoilNotification(
+      id: id,
+      eventType: eventType,
+      title: title,
+      message: message,
+      isRead: isRead ?? this.isRead,
+      createdAt: createdAt,
+      actionRoute: actionRoute,
+      referenceId: referenceId,
+    );
+  }
+
+  factory SoilNotification.fromJson(Map<String, dynamic> json) {
+    return SoilNotification(
+      id: _asInt(json['id']),
+      eventType: (json['event_type'] ?? '').toString(),
+      title: (json['title'] ?? '').toString(),
+      message: (json['message'] ?? '').toString(),
+      isRead: json['is_read'] == true,
+      createdAt: _asDate(json['created_at']) ?? DateTime.now(),
+      actionRoute: json['action_route']?.toString(),
+      referenceId: _asNullableInt(json['reference_id']),
+    );
+  }
+}
+
+class NotificationFeed {
+  const NotificationFeed({
+    required this.notifications,
+    required this.unreadCount,
+  });
+
+  final List<SoilNotification> notifications;
+  final int unreadCount;
+
+  factory NotificationFeed.fromJson(Map<String, dynamic> json) {
+    final notifications = (json['notifications'] as List<dynamic>? ?? [])
+        .map((item) => SoilNotification.fromJson(item as Map<String, dynamic>))
+        .toList();
+    return NotificationFeed(
+      notifications: notifications,
+      unreadCount: _asInt(json['unread_count']),
+    );
+  }
+}
+
+class IssueReport {
+  const IssueReport({
+    required this.id,
+    required this.reporterId,
+    required this.category,
+    required this.description,
+    required this.status,
+    required this.createdAt,
+    this.reporterName,
+    this.reporterEmail,
+    this.scanId,
+    this.resolutionNotes,
+    this.resolvedAt,
+    this.resolvedByUsername,
+  });
+
+  final int id;
+  final int reporterId;
+  final String category;
+  final String description;
+  final String status;
+  final DateTime createdAt;
+  final String? reporterName;
+  final String? reporterEmail;
+  final int? scanId;
+  final String? resolutionNotes;
+  final DateTime? resolvedAt;
+  final String? resolvedByUsername;
+
+  factory IssueReport.fromJson(Map<String, dynamic> json) {
+    final reporter = json['reporter'] is Map<String, dynamic>
+        ? json['reporter'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    return IssueReport(
+      id: _asInt(json['id']),
+      reporterId: _asInt(json['reporter_id']),
+      category: (json['category'] ?? '').toString(),
+      description: (json['description'] ?? '').toString(),
+      status: (json['status'] ?? '').toString(),
+      createdAt: _asDate(json['created_at']) ?? DateTime.now(),
+      reporterName: reporter['username']?.toString(),
+      reporterEmail: reporter['email']?.toString(),
+      scanId: _asNullableInt(json['scan_id']),
+      resolutionNotes: json['resolution_notes']?.toString(),
+      resolvedAt: _asDate(json['resolved_at']),
+      resolvedByUsername: json['resolved_by_username']?.toString(),
     );
   }
 }
@@ -283,6 +472,16 @@ int _asInt(Object? value) {
     return value.toInt();
   }
   return int.tryParse(value?.toString() ?? '') ?? 0;
+}
+
+int? _asNullableInt(Object? value) {
+  if (value is int) {
+    return value;
+  }
+  if (value is num) {
+    return value.toInt();
+  }
+  return value == null ? null : int.tryParse(value.toString());
 }
 
 double _asDouble(Object? value) {

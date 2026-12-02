@@ -4,6 +4,7 @@ import '../models/mock_data.dart' show SoilScan;
 import '../models/soil_models.dart';
 import '../services/api_service.dart';
 import '../widgets/soil_widgets.dart';
+import 'report_issue_dialog.dart';
 import 'report_screen.dart';
 
 class PreviousLogsScreen extends StatefulWidget {
@@ -66,26 +67,23 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
         ];
         _submittingScanIds.remove(scan.id);
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Scan submitted for expert review.')),
-      );
+      showSoilMessage(context, 'Submitted for expert review');
     } catch (error) {
       if (!mounted) {
         return;
       }
       setState(() => _submittingScanIds.remove(scan.id));
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            error is ApiException
-                ? error.message
-                : 'Could not submit scan: $error',
-          ),
-        ),
-      );
+      showSoilError(context, error, onRetry: () => _submitForReview(scan));
       if (error is ApiException && error.statusCode == 401) {
         await logOut(context);
       }
+    }
+  }
+
+  Future<void> _reportScanIssue(SoilScanRecord scan) async {
+    final submitted = await showReportIssueDialog(context, scanId: scan.id);
+    if (submitted && mounted) {
+      showSoilMessage(context, 'Issue report submitted.');
     }
   }
 
@@ -170,6 +168,50 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
                               );
                             },
                           ),
+                          if (scan.status == 'rejected' ||
+                              (scan.status == 'approved' &&
+                                  scan.reviewNotes?.trim().isNotEmpty == true))
+                            Container(
+                              margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: scan.status == 'rejected'
+                                    ? Colors.red.shade50
+                                    : Colors.green.shade50,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: scan.status == 'rejected'
+                                      ? Colors.red.shade200
+                                      : Colors.green.shade200,
+                                ),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(
+                                    scan.status == 'rejected'
+                                        ? Icons.info_outline
+                                        : Icons.check_circle_outline,
+                                    color: scan.status == 'rejected'
+                                        ? Colors.red.shade800
+                                        : Colors.green.shade800,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '${scan.status == 'rejected' ? 'Expert rejection reason' : 'Expert approval notes'}: '
+                                      '${scan.reviewNotes?.trim().isNotEmpty == true ? scan.reviewNotes!.trim() : 'No reason was provided.'}',
+                                      style: TextStyle(
+                                        color: scan.status == 'rejected'
+                                            ? Colors.red.shade900
+                                            : Colors.green.shade900,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           if (scan.canSubmitForReview)
                             Padding(
                               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -180,7 +222,15 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
                                       _submittingScanIds.contains(scan.id)
                                       ? null
                                       : () => _submitForReview(scan),
-                                  icon: const Icon(Icons.fact_check_outlined),
+                                  icon: _submittingScanIds.contains(scan.id)
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(Icons.fact_check_outlined),
                                   label: Text(
                                     _submittingScanIds.contains(scan.id)
                                         ? 'Submitting…'
@@ -189,6 +239,17 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
                                 ),
                               ),
                             ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton.icon(
+                                onPressed: () => _reportScanIssue(scan),
+                                icon: const Icon(Icons.flag_outlined),
+                                label: const Text('Report a problem'),
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ),

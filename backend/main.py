@@ -14,10 +14,11 @@ from passlib.context import CryptContext
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
+from audit import write_audit_log
 from db import Base, SessionLocal, engine, get_db
-from models import SoilScan, User
+from models import AuditLog, IssueReport, Notification, SoilScan, User
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
@@ -160,6 +161,55 @@ class ReviewScanInput(BaseModel):
 
     status: Literal["approved", "rejected"]
     review_notes: Optional[str] = Field(default=None, max_length=4000)
+    rejection_reason: Optional[str] = Field(default=None, max_length=4000)
+
+
+class IssueReportInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    category: Literal[
+        "Sensor / BLE Error",
+        "GPS / Map Issue",
+        "Incorrect Soil Rating",
+        "App Bug",
+    ]
+    description: str = Field(min_length=1, max_length=5000)
+    scan_id: Optional[int] = Field(default=None, gt=0)
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, description: str) -> str:
+        if not description.strip():
+            raise ValueError("Description cannot be blank")
+        return description.strip()
+
+
+class ResolveIssueInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    resolution_notes: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("resolution_notes")
+    @classmethod
+    def validate_resolution_notes(cls, notes: str) -> str:
+        if not notes.strip():
+            raise ValueError("Resolution notes cannot be blank")
+        return notes.strip()
+
+
+class AdminScanOverrideInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ph: Optional[float] = None
+    ec: Optional[float] = None
+    moisture: Optional[float] = None
+    temperature: Optional[float] = None
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
+    submission_status: Optional[
+        Literal["personal_only", "pending_review", "approved", "rejected"]
+    ] = None
+    review_notes: Optional[str] = Field(default=None, max_length=4000)
 
 
 class SubmitScanForReviewInput(BaseModel):
@@ -218,6 +268,123 @@ def scan_response(scan: SoilScan) -> dict:
         "result": scan.result,
         "created_at": scan.created_at,
     }
+
+
+def create_notification(
+    db: Session,
+    *,
+    user_id: int,
+    event_type: str,
+    title: str,
+    message: str,
+    action_route: Optional[str] = None,
+    reference_id: Optional[int] = None,
+) -> Notification:
+    notification = Notification(
+        user_id=user_id,
+        event_type=event_type,
+        title=title,
+        message=message,
+        action_route=action_route,
+        reference_id=reference_id,
+    )
+    db.add(notification)
+    return notification
+
+
+def notification_response(notification: Notification) -> dict:
+    return {
+        "id": notification.id,
+        "event_type": notification.event_type,
+        "title": notification.title,
+        "message": notification.message,
+        "action_route": notification.action_route,
+        "reference_id": notification.reference_id,
+        "is_read": notification.is_read,
+        "created_at": notification.created_at,
+    }
+
+
+def issue_response(issue: IssueReport) -> dict:
+    scan = issue.scan
+    return {
+        "id": issue.id,
+        "reporter_id": issue.reporter_id,
+        "reporter": {
+            "id": issue.reporter.id,
+            "username": issue.reporter.username,
+            "email": issue.reporter.email,
+        },
+        "scan_id": issue.scan_id,
+        "scan": (
+            {
+                "id": scan.id,
+                "ph": scan.ph,
+                "ec": scan.ec,
+                "moisture": scan.moisture,
+                "temperature": scan.temperature,
+                "latitude": scan.latitude,
+                "longitude": scan.longitude,
+                "submission_status": scan.submission_status,
+                "created_at": scan.created_at,
+            }
+            if scan
+            else None
+        ),
+        "category": issue.category,
+        "description": issue.description,
+        "status": issue.status,
+        "resolution_notes": issue.resolution_notes,
+        "resolved_by": issue.resolved_by,
+        "resolved_by_username": issue.resolver.username if issue.resolver else None,
+        "created_at": issue.created_at,
+        "resolved_at": issue.resolved_at,
+    }
+
+
+def recalculate_scan_result(scan: SoilScan) -> None:
+    data = SoilInput(
+        ph=scan.ph,
+        moisture=scan.moisture,
+        ec=scan.ec,
+        temperature=scan.temperature,
+        plant=scan.plant,
+    )
+    category_scores = {
+        category: predict_for_category(data, category)
+        for category in ("cereal", "legume", "vegetable")
+    }
+    general_score = round(sum(category_scores.values()) / len(category_scores), 1)
+    category = scan.result.get("category_used")
+    if category not in category_scores and scan.plant:
+        category = CROP_TO_CATEGORY.get(scan.plant.lower())
+    score = category_scores.get(category, general_score)
+    grade = score_to_grade(score)
+    general_grade = score_to_grade(general_score)
+    result = dict(scan.result)
+    result.update(
+        {
+            "rating_percent": score,
+            "grade": grade,
+            "general_rating_percent": general_score,
+            "general_grade": general_grade,
+            "status": (
+                "Optimal" if score >= 75 else ("Moderate" if score >= 50 else "Poor")
+            ),
+            "remediation_tip": build_remediation_tip(data),
+        }
+    )
+    if result.get("mode") == "general":
+        result["rating_percent"] = general_score
+        result["grade"] = general_grade
+        result["status"] = (
+            "Optimal"
+            if general_score >= 75
+            else ("Moderate" if general_score >= 50 else "Poor")
+        )
+        result["best_suited_for"] = max(category_scores, key=category_scores.get)
+        result["breakdown"] = category_scores
+    scan.result = result
 
 
 def create_access_token(user: User) -> str:
@@ -349,6 +516,15 @@ def register(data: RegisterInput, db: Session = Depends(get_db)):
     )
     db.add(user)
     try:
+        db.flush()
+        write_audit_log(
+            db,
+            actor=user,
+            action="USER_REGISTERED",
+            target_type="user",
+            target_id=user.id,
+            details={"username": user.username},
+        )
         db.commit()
         db.refresh(user)
     except IntegrityError as exc:
@@ -372,6 +548,14 @@ def login(data: LoginInput, db: Session = Depends(get_db)):
             detail="Incorrect username/email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    write_audit_log(
+        db,
+        actor=user,
+        action="USER_LOGIN",
+        target_type="user",
+        target_id=user.id,
+    )
+    db.commit()
     return {
         "access_token": create_access_token(user),
         "token_type": "bearer",
@@ -382,6 +566,173 @@ def login(data: LoginInput, db: Session = Depends(get_db)):
 @app.get("/auth/me")
 def get_me(user: User = Depends(get_current_user)):
     return user_response(user)
+
+
+@app.get("/notifications")
+def get_notifications(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    notifications = db.scalars(
+        select(Notification)
+        .where(Notification.user_id == user.id)
+        .order_by(Notification.created_at.desc(), Notification.id.desc())
+    ).all()
+    unread_count = db.scalar(
+        select(func.count(Notification.id)).where(
+            Notification.user_id == user.id,
+            Notification.is_read.is_(False),
+        )
+    )
+    return {
+        "notifications": [
+            notification_response(notification) for notification in notifications
+        ],
+        "unread_count": unread_count or 0,
+    }
+
+
+@app.patch("/notifications/read-all")
+def read_all_notifications(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    unread_notifications = db.scalars(
+        select(Notification).where(
+            Notification.user_id == user.id,
+            Notification.is_read.is_(False),
+        )
+    ).all()
+    for notification in unread_notifications:
+        notification.is_read = True
+    db.commit()
+    return {"updated_count": len(unread_notifications)}
+
+
+@app.patch("/notifications/{notification_id}/read")
+def read_notification(
+    notification_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    notification = db.get(Notification, notification_id)
+    if notification is None or notification.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    notification.is_read = True
+    db.commit()
+    db.refresh(notification)
+    return notification_response(notification)
+
+
+@app.post("/issues", status_code=status.HTTP_201_CREATED)
+def create_issue_report(
+    data: IssueReportInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if data.scan_id is not None and db.get(SoilScan, data.scan_id) is None:
+        raise HTTPException(status_code=404, detail="Scan not found")
+
+    issue = IssueReport(
+        reporter_id=user.id,
+        scan_id=data.scan_id,
+        category=data.category,
+        description=data.description,
+    )
+    db.add(issue)
+    db.flush()
+
+    recipients = db.scalars(
+        select(User).where(User.role.in_(("expert", "admin")))
+    ).all()
+    for recipient in recipients:
+        create_notification(
+            db,
+            user_id=recipient.id,
+            event_type="ISSUE_REPORTED",
+            title="New issue reported",
+            message=(
+                f"User {user.username} has submitted an error entry for "
+                "administrators to look into. Do you want to open the issue logs "
+                "to resolve?"
+            ),
+            action_route="/admin/issues",
+            reference_id=issue.id,
+        )
+
+    write_audit_log(
+        db,
+        actor=user,
+        action="ISSUE_REPORTED",
+        target_type="issue_report",
+        target_id=issue.id,
+        details={
+            "category": issue.category,
+            "scan_id": issue.scan_id,
+            "notified_user_count": len(recipients),
+        },
+    )
+    db.commit()
+    db.refresh(issue)
+    return issue_response(issue)
+
+
+@app.get("/issues")
+def get_issue_reports(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_expert_user),
+):
+    issues = db.scalars(
+        select(IssueReport)
+        .options(
+            selectinload(IssueReport.reporter),
+            selectinload(IssueReport.scan),
+            selectinload(IssueReport.resolver),
+        )
+        .order_by(IssueReport.created_at.desc(), IssueReport.id.desc())
+    ).all()
+    return [issue_response(issue) for issue in issues]
+
+
+@app.patch("/issues/{issue_id}/resolve")
+def resolve_issue_report(
+    issue_id: int,
+    data: ResolveIssueInput,
+    db: Session = Depends(get_db),
+    resolver: User = Depends(get_expert_user),
+):
+    issue = db.get(IssueReport, issue_id)
+    if issue is None:
+        raise HTTPException(status_code=404, detail="Issue report not found")
+    if issue.status == "resolved":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Issue report is already resolved",
+        )
+
+    issue.status = "resolved"
+    issue.resolution_notes = data.resolution_notes
+    issue.resolved_by = resolver.id
+    issue.resolved_at = datetime.now(timezone.utc)
+    create_notification(
+        db,
+        user_id=issue.reporter_id,
+        event_type="ISSUE_RESOLVED",
+        title="Issue report resolved",
+        message=f"Your reported issue has been resolved: {data.resolution_notes}",
+        reference_id=issue.id,
+    )
+    write_audit_log(
+        db,
+        actor=resolver,
+        action="ISSUE_RESOLVED",
+        target_type="issue_report",
+        target_id=issue.id,
+        details={"resolution_notes": issue.resolution_notes},
+    )
+    db.commit()
+    db.refresh(issue)
+    return issue_response(issue)
 
 
 def predict_for_category(data: SoilInput, category: str) -> float:
@@ -527,6 +878,33 @@ def rate_soil(
         result=result,
     )
     db.add(scan)
+    db.flush()
+    write_audit_log(
+        db,
+        actor=user,
+        action="SCAN_CREATED",
+        target_type="soil_scan",
+        target_id=scan.id,
+        details={
+            "submission_status": scan.submission_status,
+            "ph": scan.ph,
+            "ec": scan.ec,
+            "moisture": scan.moisture,
+            "temperature": scan.temperature,
+            "plant": scan.plant,
+            "latitude": scan.latitude,
+            "longitude": scan.longitude,
+        },
+    )
+    if data.submit_for_review:
+        write_audit_log(
+            db,
+            actor=user,
+            action="SCAN_SUBMITTED_FOR_REVIEW",
+            target_type="soil_scan",
+            target_id=scan.id,
+            details={"submission_status": scan.submission_status},
+        )
     db.commit()
     db.refresh(scan)
     return {**result, "scan_id": scan.id}
@@ -566,6 +944,11 @@ def submit_scan_for_review(
             detail=f"Scan is already {scan.submission_status.replace('_', ' ')}",
         )
 
+    previous_values = {
+        "submission_status": scan.submission_status,
+        "latitude": scan.latitude,
+        "longitude": scan.longitude,
+    }
     has_valid_coordinates = (
         scan.latitude is not None
         and scan.longitude is not None
@@ -595,6 +978,21 @@ def submit_scan_for_review(
         )
 
     scan.submission_status = "pending_review"
+    write_audit_log(
+        db,
+        actor=user,
+        action="SCAN_SUBMITTED_FOR_REVIEW",
+        target_type="soil_scan",
+        target_id=scan.id,
+        details={
+            "before": previous_values,
+            "after": {
+                "submission_status": scan.submission_status,
+                "latitude": scan.latitude,
+                "longitude": scan.longitude,
+            },
+        },
+    )
     db.commit()
     db.refresh(scan)
     return scan_response(scan)
@@ -653,7 +1051,7 @@ def update_user_role(
     user_id: int,
     data: UpdateUserRoleInput,
     db: Session = Depends(get_db),
-    _: User = Depends(get_admin_user),
+    admin: User = Depends(get_admin_user),
 ):
     user = db.get(User, user_id)
     if user is None:
@@ -661,7 +1059,32 @@ def update_user_role(
             status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
         )
 
+    old_role = user.role
     user.role = data.role
+    if old_role != user.role:
+        write_audit_log(
+            db,
+            actor=admin,
+            action="ROLE_CHANGED",
+            target_type="user",
+            target_id=user.id,
+            details={
+                "before": {"role": old_role},
+                "after": {"role": user.role},
+                "notification_event": (
+                    "ROLE_PROMOTED" if user.role == "expert" else None
+                ),
+            },
+        )
+    if old_role != "expert" and user.role == "expert":
+        create_notification(
+            db,
+            user_id=user.id,
+            event_type="ROLE_PROMOTED",
+            title="Expert status granted",
+            message="You have been granted Expert status",
+            reference_id=user.id,
+        )
     db.commit()
     db.refresh(user)
     return user_response(user)
@@ -673,9 +1096,115 @@ def admin_scans(
     _: User = Depends(get_admin_user),
 ):
     scans = db.scalars(
-        select(SoilScan).order_by(SoilScan.created_at.desc(), SoilScan.id.desc())
+        select(SoilScan)
+        .options(selectinload(SoilScan.user), selectinload(SoilScan.reviewer))
+        .order_by(SoilScan.created_at.desc(), SoilScan.id.desc())
     ).all()
-    return [scan_response(scan) for scan in scans]
+    return [
+        {
+            **scan_response(scan),
+            "submitter_username": scan.user.username if scan.user else None,
+            "submitter_email": scan.user.email if scan.user else None,
+            "reviewer_username": scan.reviewer.username if scan.reviewer else None,
+            "reviewer_email": scan.reviewer.email if scan.reviewer else None,
+        }
+        for scan in scans
+    ]
+
+
+@app.get("/admin/audit-logs")
+def admin_audit_logs(
+    limit: int = Query(default=100, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_admin_user),
+):
+    logs = db.scalars(
+        select(AuditLog)
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        .limit(limit)
+    ).all()
+    return [
+        {
+            "id": entry.id,
+            "actor_id": entry.actor_id,
+            "actor_email": entry.actor_email,
+            "actor_role": entry.actor_role,
+            "action": entry.action,
+            "target_type": entry.target_type,
+            "target_id": entry.target_id,
+            "details": entry.details,
+            "created_at": entry.created_at,
+        }
+        for entry in logs
+    ]
+
+
+@app.patch("/admin/scans/{scan_id}/override")
+def admin_override_scan(
+    scan_id: int,
+    data: AdminScanOverrideInput,
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_admin_user),
+):
+    if not data.model_fields_set:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="At least one scan field must be provided",
+        )
+
+    scan = db.get(SoilScan, scan_id)
+    if scan is None:
+        raise HTTPException(status_code=404, detail="Scan not found")
+
+    provided_values = data.model_dump(exclude_unset=True)
+    for field in ("ph", "ec", "moisture", "temperature"):
+        if field in provided_values and provided_values[field] is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{field} cannot be null",
+            )
+    if (
+        "submission_status" in provided_values
+        and provided_values["submission_status"] is None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="submission_status cannot be null",
+        )
+
+    before = {field: getattr(scan, field) for field in provided_values}
+    before_result = dict(scan.result)
+    for field, value in provided_values.items():
+        setattr(scan, field, value)
+
+    if {"latitude", "longitude"}.intersection(provided_values):
+        scan.location = (
+            WKTElement(f"POINT({scan.longitude} {scan.latitude})", srid=4326)
+            if scan.latitude is not None and scan.longitude is not None
+            else None
+        )
+
+    changed_readings = {"ph", "ec", "moisture", "temperature"}.intersection(
+        provided_values
+    )
+    if changed_readings:
+        recalculate_scan_result(scan)
+
+    after = {field: getattr(scan, field) for field in provided_values}
+    write_audit_log(
+        db,
+        actor=admin,
+        action="ADMIN_SCAN_OVERRIDE",
+        target_type="soil_scan",
+        target_id=scan.id,
+        details={
+            "before": {**before, "result": before_result},
+            "after": {**after, "result": scan.result},
+        },
+    )
+    db.commit()
+    db.refresh(scan)
+    return scan_response(scan)
 
 
 @app.get("/expert/scans/pending")
@@ -707,10 +1236,91 @@ def review_expert_scan(
             detail="Only pending scans can be reviewed",
         )
 
+    review_notes = data.rejection_reason or data.review_notes
+    if data.status == "rejected" and (
+        review_notes is None or not review_notes.strip()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A rejection reason is required when rejecting a scan",
+        )
+    if review_notes is not None:
+        review_notes = review_notes.strip()
+
+    before = {
+        "submission_status": scan.submission_status,
+        "review_notes": scan.review_notes,
+        "reviewed_by": scan.reviewed_by,
+    }
     scan.submission_status = data.status
-    scan.review_notes = data.review_notes
+    scan.review_notes = review_notes
     scan.reviewed_by = reviewer.id
     scan.reviewed_at = datetime.now(timezone.utc)
+
+    notification_event = (
+        "SCAN_APPROVED" if data.status == "approved" else "SCAN_REJECTED"
+    )
+    if scan.user_id is not None:
+        create_notification(
+            db,
+            user_id=scan.user_id,
+            event_type=notification_event,
+            title="Scan approved" if data.status == "approved" else "Scan rejected",
+            message=(
+                "Your submitted scanned record has been approved"
+                if data.status == "approved"
+                else (
+                    "Your submitted scanned record has been rejected: "
+                    f"{review_notes}"
+                )
+            ),
+            action_route="/my-logs",
+            reference_id=scan.id,
+        )
+
+    if data.status == "approved":
+        heatmap_recipients = db.scalars(select(User)).all()
+        formatted_review_time = scan.reviewed_at.strftime(
+            "%B %d, %Y at %I:%M %p UTC"
+        )
+        heatmap_message = (
+            f"SoilDex has updated the heatmap ({formatted_review_time}). Check it out."
+        )
+        for recipient in heatmap_recipients:
+            create_notification(
+                db,
+                user_id=recipient.id,
+                event_type="HEATMAP_UPDATED",
+                title="Heatmap updated",
+                message=heatmap_message,
+                action_route="/heatmap",
+                reference_id=scan.id,
+            )
+        write_audit_log(
+            db,
+            actor=reviewer,
+            action="HEATMAP_UPDATED",
+            target_type="soil_scan",
+            target_id=scan.id,
+            details={"notified_user_count": len(heatmap_recipients)},
+        )
+
+    write_audit_log(
+        db,
+        actor=reviewer,
+        action="SCAN_REVIEWED",
+        target_type="soil_scan",
+        target_id=scan.id,
+        details={
+            "before": before,
+            "after": {
+                "submission_status": scan.submission_status,
+                "review_notes": scan.review_notes,
+                "reviewed_by": scan.reviewed_by,
+            },
+            "notification_event": notification_event,
+        },
+    )
     db.commit()
     db.refresh(scan)
     return scan_response(scan)

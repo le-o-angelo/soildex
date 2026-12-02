@@ -19,6 +19,12 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
   bool _loading = true;
   String? _error;
 
+  static const _rejectionPresets = <String>[
+    'Invalid or inconsistent sensor data',
+    'Coordinates outside target zone',
+    'Duplicate / test entry',
+  ];
+
   @override
   void initState() {
     super.initState();
@@ -68,32 +74,138 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
   Future<void> _review(
     SoilScanRecord scan,
     String status,
-    String notes,
-  ) async {
+    String notes, {
+    String? rejectionReason,
+  }) async {
     setState(() => _busyScans.add(scan.id));
     try {
-      await ApiService.instance.reviewScan(
+      final updated = await ApiService.instance.reviewScan(
         scanId: scan.id,
         status: status,
         reviewNotes: notes.trim().isEmpty ? null : notes.trim(),
+        rejectionReason: rejectionReason,
       );
       if (!mounted) {
         return;
       }
       showSoilMessage(
         context,
-        status == 'approved' ? 'Scan approved.' : 'Scan rejected.',
+        status == 'approved'
+            ? 'Scan #${updated.id} approved and added to Cabadbaran heatmap'
+            : 'Scan #${updated.id} rejected',
       );
       await _loadQueue();
     } catch (error) {
       if (!mounted) {
         return;
       }
-      showSoilError(context, error);
+      showSoilError(
+        context,
+        error,
+        onRetry: () =>
+            _review(scan, status, notes, rejectionReason: rejectionReason),
+      );
+      if (error is ApiException && error.statusCode == 401) {
+        await logOut(context);
+      }
     } finally {
       if (mounted) {
         setState(() => _busyScans.remove(scan.id));
       }
+    }
+  }
+
+  Future<void> _reject(SoilScanRecord scan) async {
+    final controller = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    const customOption = 'Other (custom reason)';
+    String? reasonChoice;
+    try {
+      final reason = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: Text('Reject Scan #${scan.id}'),
+            content: SizedBox(
+              width: 440,
+              child: Form(
+                key: formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    DropdownButtonFormField<String>(
+                      initialValue: reasonChoice,
+                      decoration: const InputDecoration(
+                        labelText: 'Rejection reason',
+                      ),
+                      validator: (value) =>
+                          value == null ? 'Select a rejection reason.' : null,
+                      items: [
+                        for (final reason in _rejectionPresets)
+                          DropdownMenuItem(value: reason, child: Text(reason)),
+                        const DropdownMenuItem(
+                          value: customOption,
+                          child: Text(customOption),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) {
+                          setDialogState(() => reasonChoice = value);
+                        }
+                      },
+                    ),
+                    if (reasonChoice == customOption) ...[
+                      const SizedBox(height: 16),
+                      TextFormField(
+                        controller: controller,
+                        autofocus: true,
+                        minLines: 2,
+                        maxLines: 4,
+                        maxLength: 4000,
+                        decoration: const InputDecoration(
+                          labelText: 'Custom reason',
+                          hintText: 'Explain why this scan cannot be approved.',
+                          alignLabelWithHint: true,
+                        ),
+                        validator: (value) =>
+                            value == null || value.trim().isEmpty
+                            ? 'Enter a rejection reason.'
+                            : null,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  if (!(formKey.currentState?.validate() ?? false)) {
+                    return;
+                  }
+                  Navigator.pop(
+                    dialogContext,
+                    reasonChoice == customOption
+                        ? controller.text.trim()
+                        : reasonChoice!,
+                  );
+                },
+                child: const Text('Confirm Reject'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (reason != null && mounted) {
+        await _review(scan, 'rejected', '', rejectionReason: reason);
+      }
+    } finally {
+      controller.dispose();
     }
   }
 
@@ -149,9 +261,9 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
                                 Expanded(
                                   child: Text(
                                     scan.cropName,
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.titleMedium,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium,
                                   ),
                                 ),
                                 const Chip(label: Text('Pending review')),
@@ -163,9 +275,7 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
                               '${formatScanDate(scan.createdAt)}',
                             ),
                             const SizedBox(height: 8),
-                            Text(
-                              'Coordinates: ${_coordinateLabel(scan)}',
-                            ),
+                            Text('Coordinates: ${_coordinateLabel(scan)}'),
                             Text('Submitted by: ${_submitterLabel(scan)}'),
                             Text(
                               'Predicted grade: ${scan.cropRelativeGrade} '
@@ -184,17 +294,17 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
                               ),
                             ),
                             const SizedBox(height: 12),
+                            if (_busyScans.contains(scan.id)) ...[
+                              const LinearProgressIndicator(),
+                              const SizedBox(height: 12),
+                            ],
                             Wrap(
                               spacing: 12,
                               children: [
                                 OutlinedButton.icon(
                                   onPressed: _busyScans.contains(scan.id)
                                       ? null
-                                      : () => _review(
-                                          scan,
-                                          'rejected',
-                                          _notesController(scan.id).text,
-                                        ),
+                                      : () => _reject(scan),
                                   icon: const Icon(Icons.close),
                                   label: const Text('Reject'),
                                 ),

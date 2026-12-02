@@ -6,6 +6,7 @@ import '../services/api_service.dart';
 import '../theme/soil_theme.dart';
 import '../widgets/soil_widgets.dart';
 import 'dashboard_screen.dart';
+import 'issue_logs_screen.dart';
 import 'report_screen.dart';
 import 'scan_screen.dart';
 
@@ -129,7 +130,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     try {
       final updated = await ApiService.instance.updateRole(
         userId: user.id,
-        role: makeAdmin ? 'admin' : 'farmer',
+        role: makeAdmin ? 'admin' : 'user',
       );
       if (!mounted) {
         return;
@@ -145,12 +146,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         );
         return;
       }
+      showSoilMessage(
+        context,
+        makeAdmin
+            ? 'Promoted ${updated.username} to Admin'
+            : 'Changed ${updated.username} role to User',
+      );
       await _load();
     } catch (error) {
       if (!mounted) {
         return;
       }
-      showSoilError(context, error);
+      showSoilError(context, error, onRetry: () => _setRole(user, makeAdmin));
+      if (error is ApiException && error.statusCode == 401) {
+        await logOut(context);
+      }
     } finally {
       if (mounted) {
         setState(() => _busyUsers.remove(user.id));
@@ -169,7 +179,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         appBar: AppBar(
           title: const Text('Admin Oversight'),
           automaticallyImplyLeading: false,
-          actions: const [LogoutButton()],
+          actions: [
+            IconButton(
+              tooltip: 'Issue Logs',
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (context) => const IssueLogsScreen(),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.report_problem_outlined),
+            ),
+            const LogoutButton(),
+          ],
           bottom: const TabBar(
             tabs: [
               Tab(text: 'Field scans'),
@@ -419,12 +443,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         ),
                       ),
                       RoleBadge(role: user.role),
-                      Switch(
-                        value: user.role == 'admin',
-                        onChanged: _busyUsers.contains(user.id)
-                            ? null
-                            : (value) => _setRole(user, value),
-                      ),
+                      _busyUsers.contains(user.id)
+                          ? const SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Switch(
+                              value: user.role == 'admin',
+                              onChanged: (value) => _setRole(user, value),
+                            ),
                     ],
                   ),
                 ),

@@ -30,6 +30,22 @@ The API creates its tables and seeds the configured admin on startup. Keep
 `.env` private; registration creates `user` accounts. Only an admin can change
 roles, and the available roles are `user`, `expert`, and `admin`.
 
+### Cabadbaran demo data
+
+Use a development database, then from the `backend` directory set a shared
+password for the six demo accounts and run the idempotent seeder:
+
+```powershell
+$env:DEMO_USER_PASSWORD = Read-Host "Demo account password (8-72 characters)"
+python seed_demo.py
+Remove-Item Env:DEMO_USER_PASSWORD
+```
+
+The seeder creates any missing tables, six demo farmer/agronomist accounts, and
+42 approved geocoded scans across seven Cabadbaran barangays. Re-running it
+skips already-seeded accounts and scans. The accounts all use the supplied
+password; do not use this seeder against a production database.
+
 ### Existing PostgreSQL database
 
 `create_all()` creates missing tables but does not update an existing `users`

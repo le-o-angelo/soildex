@@ -70,12 +70,20 @@ class _UserRoleManagementScreenState extends State<UserRoleManagementScreen> {
             if (existing.id == updated.id) updated else existing,
         ];
       });
-      showSoilMessage(context, 'Updated ${updated.username} to $role.');
+      showSoilMessage(
+        context,
+        role == 'expert' || role == 'admin'
+            ? 'Promoted ${updated.username} to ${userRoleLabel(role)}'
+            : 'Changed ${updated.username} role to User',
+      );
     } catch (error) {
       if (!mounted) {
         return;
       }
-      showSoilError(context, error);
+      showSoilError(context, error, onRetry: () => _setRole(user, role));
+      if (error is ApiException && error.statusCode == 401) {
+        await logOut(context);
+      }
     } finally {
       if (mounted) {
         setState(() => _busyUsers.remove(user.id));
@@ -117,9 +125,7 @@ class _UserRoleManagementScreenState extends State<UserRoleManagementScreen> {
                   )
                 else if (_users.isEmpty)
                   const Card(
-                    child: ListTile(
-                      title: Text('No registered users'),
-                    ),
+                    child: ListTile(title: Text('No registered users')),
                   )
                 else
                   for (final user in _users)
@@ -129,31 +135,42 @@ class _UserRoleManagementScreenState extends State<UserRoleManagementScreen> {
                         subtitle: Text(user.email),
                         trailing: SizedBox(
                           width: 140,
-                          child: DropdownButtonFormField<String>(
-                            initialValue: user.role,
-                            decoration: const InputDecoration(
-                              labelText: 'Role',
-                              contentPadding: EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
-                            ),
-                            items: [
-                              for (final role in _roles)
-                                DropdownMenuItem(
-                                  value: role,
-                                  child: Text(userRoleLabel(role)),
+                          child: _busyUsers.contains(user.id)
+                              ? const Center(
+                                  child: SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  ),
+                                )
+                              : DropdownButtonFormField<String>(
+                                  initialValue: user.role,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Role',
+                                    contentPadding: EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                    ),
+                                  ),
+                                  items: [
+                                    for (final role in _roles)
+                                      DropdownMenuItem(
+                                        value: role,
+                                        child: Text(userRoleLabel(role)),
+                                      ),
+                                  ],
+                                  onChanged:
+                                      _busyUsers.contains(user.id) ||
+                                          user.id == currentUserId
+                                      ? null
+                                      : (role) {
+                                          if (role != null &&
+                                              role != user.role) {
+                                            _setRole(user, role);
+                                          }
+                                        },
                                 ),
-                            ],
-                            onChanged:
-                                _busyUsers.contains(user.id) ||
-                                    user.id == currentUserId
-                                ? null
-                                : (role) {
-                                    if (role != null && role != user.role) {
-                                      _setRole(user, role);
-                                    }
-                                  },
-                          ),
                         ),
                       ),
                     ),
