@@ -150,6 +150,16 @@ class ApiService {
         .toList();
   }
 
+  Future<SoilScanRecord> submitScanForReview(int scanId) async {
+    final response = await _send(
+      () => http.patch(
+        Uri.parse('${ApiConfig.baseUrl}/scans/$scanId/submit-for-review'),
+        headers: _headers(),
+      ),
+    );
+    return SoilScanRecord.fromJson(_decodeMap(response));
+  }
+
   Future<List<SoilScanRecord>> fetchPendingReviews() async {
     final response = await _send(
       () => http.get(

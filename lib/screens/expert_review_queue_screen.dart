@@ -15,6 +15,7 @@ class ExpertReviewQueueScreen extends StatefulWidget {
 class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
   List<SoilScanRecord> _scans = const [];
   final Set<int> _busyScans = <int>{};
+  final Map<int, TextEditingController> _reviewNotes = {};
   bool _loading = true;
   String? _error;
 
@@ -22,6 +23,18 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
   void initState() {
     super.initState();
     _loadQueue();
+  }
+
+  @override
+  void dispose() {
+    for (final controller in _reviewNotes.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  TextEditingController _notesController(int scanId) {
+    return _reviewNotes.putIfAbsent(scanId, TextEditingController.new);
   }
 
   Future<void> _loadQueue() async {
@@ -52,10 +65,18 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
     }
   }
 
-  Future<void> _review(SoilScanRecord scan, String status) async {
+  Future<void> _review(
+    SoilScanRecord scan,
+    String status,
+    String notes,
+  ) async {
     setState(() => _busyScans.add(scan.id));
     try {
-      await ApiService.instance.reviewScan(scanId: scan.id, status: status);
+      await ApiService.instance.reviewScan(
+        scanId: scan.id,
+        status: status,
+        reviewNotes: notes.trim().isEmpty ? null : notes.trim(),
+      );
       if (!mounted) {
         return;
       }
@@ -116,7 +137,7 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
                     ),
                   )
                 else
-                  for (final scan in _scans)
+                  for (final scan in _scans) ...[
                     Card(
                       child: Padding(
                         padding: const EdgeInsets.all(16),
@@ -141,6 +162,27 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
                               'Moisture ${scan.moisture}% · '
                               '${formatScanDate(scan.createdAt)}',
                             ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Coordinates: ${_coordinateLabel(scan)}',
+                            ),
+                            Text('Submitted by: ${_submitterLabel(scan)}'),
+                            Text(
+                              'Predicted grade: ${scan.cropRelativeGrade} '
+                              '(${formatPercent(scan.cropRelativePercent)}%)',
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: _notesController(scan.id),
+                              enabled: !_busyScans.contains(scan.id),
+                              minLines: 2,
+                              maxLines: 3,
+                              maxLength: 4000,
+                              decoration: const InputDecoration(
+                                labelText: 'Review notes (optional)',
+                                hintText: 'Add context for this decision',
+                              ),
+                            ),
                             const SizedBox(height: 12),
                             Wrap(
                               spacing: 12,
@@ -148,14 +190,22 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
                                 OutlinedButton.icon(
                                   onPressed: _busyScans.contains(scan.id)
                                       ? null
-                                      : () => _review(scan, 'rejected'),
+                                      : () => _review(
+                                          scan,
+                                          'rejected',
+                                          _notesController(scan.id).text,
+                                        ),
                                   icon: const Icon(Icons.close),
                                   label: const Text('Reject'),
                                 ),
                                 FilledButton.icon(
                                   onPressed: _busyScans.contains(scan.id)
                                       ? null
-                                      : () => _review(scan, 'approved'),
+                                      : () => _review(
+                                          scan,
+                                          'approved',
+                                          _notesController(scan.id).text,
+                                        ),
                                   icon: const Icon(Icons.check),
                                   label: const Text('Approve'),
                                 ),
@@ -165,11 +215,31 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
                         ),
                       ),
                     ),
+                    const SizedBox(height: 12),
+                  ],
               ],
             ),
           ),
         ),
       ),
     );
+  }
+
+  String _coordinateLabel(SoilScanRecord scan) {
+    final latitude = scan.latitude;
+    final longitude = scan.longitude;
+    if (latitude == null || longitude == null) {
+      return 'Not provided';
+    }
+    return '${latitude.toStringAsFixed(5)}, ${longitude.toStringAsFixed(5)}';
+  }
+
+  String _submitterLabel(SoilScanRecord scan) {
+    final name = scan.ownerName;
+    final email = scan.ownerEmail;
+    if (name != null && name.isNotEmpty) {
+      return email == null || email.isEmpty ? name : '$name ($email)';
+    }
+    return scan.userId > 0 ? 'User #${scan.userId}' : 'Anonymous submission';
   }
 }

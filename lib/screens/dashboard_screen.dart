@@ -21,6 +21,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   List<SoilScanRecord> _scans = const [];
   bool _loading = true;
   String? _error;
+  final Set<int> _submittingScanIds = {};
 
   @override
   void initState() {
@@ -78,6 +79,42 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
+  Future<void> _submitForReview(SoilScanRecord scan) async {
+    setState(() => _submittingScanIds.add(scan.id));
+    try {
+      final updated = await ApiService.instance.submitScanForReview(scan.id);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _scans = [
+          for (final item in _scans) item.id == updated.id ? updated : item,
+        ];
+        _submittingScanIds.remove(scan.id);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Scan submitted for expert review.')),
+      );
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _submittingScanIds.remove(scan.id));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is ApiException
+                ? error.message
+                : 'Could not submit scan: $error',
+          ),
+        ),
+      );
+      if (error is ApiException && error.statusCode == 401) {
+        await logOut(context);
+      }
+    }
+  }
+
   int _statusCount(String status) {
     return _scans.where((scan) => scan.status == status).length;
   }
@@ -100,12 +137,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       appBar: AppBar(
         title: const Text('Dashboard'),
         automaticallyImplyLeading: false,
-        actions: [
-          TextButton(
-            onPressed: _logOut,
-            child: const Text('Log Out'),
-          ),
-        ],
+        actions: [TextButton(onPressed: _logOut, child: const Text('Log Out'))],
       ),
       body: Center(
         child: ConstrainedBox(
@@ -176,7 +208,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         _SummaryCard(
                           width: cardWidth,
                           label: 'Pending review',
-                          value: _loading ? '…' : '${_statusCount('pending_review')}',
+                          value: _loading
+                              ? '…'
+                              : '${_statusCount('pending_review')}',
                           icon: Icons.hourglass_top_outlined,
                         ),
                         _SummaryCard(
@@ -208,6 +242,68 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ),
                   ),
                 ],
+                const SizedBox(height: 24),
+                Text(
+                  'Recent logs',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                if (_loading)
+                  const Center(child: CircularProgressIndicator())
+                else if (_scans.isEmpty)
+                  const Card(
+                    child: ListTile(
+                      leading: Icon(Icons.history),
+                      title: Text('No soil scans yet'),
+                      subtitle: Text('Saved readings will appear here.'),
+                    ),
+                  )
+                else
+                  for (final scan in _scans.take(5))
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            ListTile(
+                              title: Text(scan.cropName),
+                              subtitle: Text(
+                                'pH ${scan.ph} · ${scan.generalGrade} · '
+                                '${formatScanDate(scan.createdAt)}',
+                              ),
+                              trailing: SubmissionStatusBadge(
+                                status: scan.status,
+                              ),
+                            ),
+                            if (scan.canSubmitForReview)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  0,
+                                  16,
+                                  8,
+                                ),
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: OutlinedButton.icon(
+                                    onPressed:
+                                        _submittingScanIds.contains(scan.id)
+                                        ? null
+                                        : () => _submitForReview(scan),
+                                    icon: const Icon(Icons.fact_check_outlined),
+                                    label: Text(
+                                      _submittingScanIds.contains(scan.id)
+                                          ? 'Submitting…'
+                                          : 'Submit for Review',
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
                 const SizedBox(height: 24),
                 Text(
                   'Explore SoilDex',

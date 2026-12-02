@@ -162,6 +162,13 @@ class ReviewScanInput(BaseModel):
     review_notes: Optional[str] = Field(default=None, max_length=4000)
 
 
+class SubmitScanForReviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
+
+
 class LoginInput(BaseModel):
     username: str = Field(min_length=1, max_length=255)
     password: str = Field(min_length=1, max_length=72)
@@ -541,6 +548,58 @@ def get_scans(
     return [scan_response(scan) for scan in db.scalars(statement).all()]
 
 
+@app.patch("/scans/{scan_id}/submit-for-review")
+def submit_scan_for_review(
+    scan_id: int,
+    data: Optional[SubmitScanForReviewInput] = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    scan = db.get(SoilScan, scan_id)
+    if scan is None:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    if scan.user_id != user.id:
+        raise HTTPException(status_code=403, detail="Scan belongs to another user")
+    if scan.submission_status in {"pending_review", "approved"}:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Scan is already {scan.submission_status.replace('_', ' ')}",
+        )
+
+    has_valid_coordinates = (
+        scan.latitude is not None
+        and scan.longitude is not None
+        and -90 <= scan.latitude <= 90
+        and -180 <= scan.longitude <= 180
+    )
+    if (
+        not has_valid_coordinates
+        and data is not None
+        and data.latitude is not None
+        and data.longitude is not None
+    ):
+        scan.latitude = data.latitude
+        scan.longitude = data.longitude
+        scan.location = WKTElement(
+            f"POINT({data.longitude} {data.latitude})", srid=4326
+        )
+        has_valid_coordinates = True
+
+    if not has_valid_coordinates:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "GPS coordinates are required for expert review; provide valid "
+                "latitude and longitude."
+            ),
+        )
+
+    scan.submission_status = "pending_review"
+    db.commit()
+    db.refresh(scan)
+    return scan_response(scan)
+
+
 @app.delete("/scans/{scan_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_scan(
     scan_id: int,
@@ -690,6 +749,7 @@ def cabadbaran_heatmap(
             "moisture": scan.moisture,
             "temperature": scan.temperature,
             "reviewed_at": scan.reviewed_at,
+            "review_notes": scan.review_notes,
         }
         for scan in scans
     ]

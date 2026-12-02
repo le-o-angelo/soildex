@@ -2,15 +2,19 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../models/mock_data.dart';
+import '../models/soil_sample_reading.dart';
 import '../services/api_service.dart';
 import '../services/ble_soil_probe_source.dart';
 import '../services/manual_soil_probe_source.dart';
+import '../services/soil_probe_source.dart';
 import 'report_screen.dart';
 
-/// Form that pretends to read a soil probe and a soil photo.
+enum _ScanInputMode { manual, bleProbe }
+
 class ScanScreen extends StatefulWidget {
   const ScanScreen({super.key});
 
@@ -31,17 +35,47 @@ class _ScanScreenState extends State<ScanScreen> {
   final TextEditingController _longitudeController = TextEditingController();
   final MapController _mapController = MapController();
   final ManualSoilProbeSource _manualProbeSource = ManualSoilProbeSource();
+  final BleSoilProbeSource _bleProbeSource = BleSoilProbeSource();
+
+  late final StreamSubscription<ProbeConnectionState> _bleStateSubscription;
+  late final StreamSubscription<SoilSampleReading> _bleReadingSubscription;
 
   // Null until the user picks a crop from the dropdown.
   String? _crop;
 
+  _ScanInputMode _inputMode = _ScanInputMode.manual;
+  ProbeConnectionState _bleConnectionState = ProbeConnectionState.unavailable;
+  SoilSampleReading? _latestBleReading;
   bool _isSubmitting = false;
-  bool _submitForReview = false;
   bool _mapReady = false;
+  bool _mapPanEnabled = false;
+  bool _gpsLoading = false;
   LatLng? _selectedLocation;
+  String _gpsStatus = 'Location is used only when available.';
+  String? _bleError;
 
   // The camera is still simulated; all readings currently come from manual entry.
   bool _photoCaptured = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _bleStateSubscription = _bleProbeSource.connectionState.listen((state) {
+      if (mounted) {
+        setState(() => _bleConnectionState = state);
+      }
+    });
+    _bleReadingSubscription = _bleProbeSource.readings.listen(
+      _applyBleReading,
+      onError: (Object error) {
+        if (mounted) {
+          setState(
+            () => _bleError = 'Could not read from the BLE probe: $error',
+          );
+        }
+      },
+    );
+  }
 
   @override
   void dispose() {
@@ -52,6 +86,8 @@ class _ScanScreenState extends State<ScanScreen> {
     _latitudeController.dispose();
     _longitudeController.dispose();
     _mapController.dispose();
+    unawaited(_bleStateSubscription.cancel());
+    unawaited(_bleReadingSubscription.cancel());
     unawaited(_manualProbeSource.dispose());
     super.dispose();
   }
@@ -105,6 +141,162 @@ class _ScanScreenState extends State<ScanScreen> {
     });
   }
 
+  Future<void> _selectInputMode(_ScanInputMode mode) async {
+    setState(() {
+      _inputMode = mode;
+      _bleError = null;
+    });
+    if (mode == _ScanInputMode.bleProbe) {
+      await _connectBleProbeAndLocate();
+    }
+  }
+
+  Future<void> _connectBleProbeAndLocate() async {
+    try {
+      await _bleProbeSource.connect();
+    } on UnsupportedError catch (error) {
+      if (mounted) {
+        setState(() {
+          _bleConnectionState = ProbeConnectionState.unavailable;
+          _bleError =
+              error.message?.toString() ??
+              BleSoilProbeSource.unavailableMessage;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _bleError = 'Could not connect to the BLE probe: $error',
+        );
+      }
+    }
+    await _fetchCurrentLocation();
+  }
+
+  Future<void> _fetchCurrentLocation() async {
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _gpsLoading = true;
+      _gpsStatus = 'Getting your current location…';
+    });
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        _setGpsStatus(
+          'Location services are off. You can continue without GPS.',
+        );
+        return;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.deniedForever) {
+        _setGpsStatus(
+          'Location permission is blocked. Enable it in device or browser settings.',
+        );
+        return;
+      }
+      if (permission == LocationPermission.denied) {
+        _setGpsStatus(
+          'Location permission was denied. You can continue without GPS.',
+        );
+        return;
+      }
+
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 15),
+        ),
+      );
+      if (!mounted) {
+        return;
+      }
+      final location = LatLng(position.latitude, position.longitude);
+      _latitudeController.text = position.latitude.toStringAsFixed(6);
+      _longitudeController.text = position.longitude.toStringAsFixed(6);
+      setState(() {
+        _selectedLocation = location;
+        _gpsStatus = 'GPS location added to the map and coordinates.';
+      });
+      if (_mapReady) {
+        _mapController.move(location, 14);
+      }
+    } on TimeoutException {
+      _setGpsStatus('GPS timed out. You can continue without coordinates.');
+    } on LocationServiceDisabledException {
+      _setGpsStatus('Location services are off. You can continue without GPS.');
+    } on PermissionDeniedException {
+      _setGpsStatus(
+        'Location permission was denied. You can continue without GPS.',
+      );
+    } on UnsupportedError {
+      _setGpsStatus('Location is unavailable on this device or browser.');
+    } catch (error) {
+      _setGpsStatus('Could not get GPS location: $error');
+    } finally {
+      if (mounted) {
+        setState(() => _gpsLoading = false);
+      }
+    }
+  }
+
+  void _setGpsStatus(String message) {
+    if (mounted) {
+      setState(() => _gpsStatus = message);
+    }
+  }
+
+  void _applyBleReading(SoilSampleReading reading) {
+    if (!mounted) {
+      return;
+    }
+    _phController.text = '${reading.ph}';
+    _ecController.text = '${reading.ec}';
+    _moistureController.text = '${reading.moisture}';
+    _temperatureController.text = '${reading.temperature}';
+    if (reading.latitude != null && reading.longitude != null) {
+      _latitudeController.text = reading.latitude!.toStringAsFixed(6);
+      _longitudeController.text = reading.longitude!.toStringAsFixed(6);
+    }
+    final latitude = _coordinateValue(
+      _latitudeController.text,
+      min: -90,
+      max: 90,
+    );
+    final longitude = _coordinateValue(
+      _longitudeController.text,
+      min: -180,
+      max: 180,
+    );
+    final location = latitude == null || longitude == null
+        ? null
+        : LatLng(latitude, longitude);
+    setState(() {
+      _latestBleReading = reading;
+      _selectedLocation = location;
+    });
+    if (location != null && _mapReady) {
+      _mapController.move(location, 14);
+    }
+  }
+
+  String get _bleStatusMessage {
+    if (_bleError case final error?) {
+      return error;
+    }
+    return switch (_bleConnectionState) {
+      ProbeConnectionState.connected =>
+        'BLE probe connected; readings update automatically.',
+      ProbeConnectionState.scanning => 'Searching for a BLE soil probe…',
+      ProbeConnectionState.disconnected => 'BLE probe disconnected.',
+      ProbeConnectionState.unavailable => BleSoilProbeSource.unavailableMessage,
+    };
+  }
+
   String? _coordinateValidator(
     String? value, {
     required String label,
@@ -122,7 +314,7 @@ class _ScanScreenState extends State<ScanScreen> {
     return null;
   }
 
-  Future<void> _runScan() async {
+  Future<void> _runScan({required bool submitForReview}) async {
     if (_isSubmitting) {
       return;
     }
@@ -133,7 +325,7 @@ class _ScanScreenState extends State<ScanScreen> {
     if (crop == null) {
       return;
     }
-    if (_submitForReview && !_hasValidCoordinates) {
+    if (submitForReview && !_hasValidCoordinates) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -144,18 +336,49 @@ class _ScanScreenState extends State<ScanScreen> {
       return;
     }
 
-    final reading = _manualProbeSource.submitReading(
-      ph: double.parse(_phController.text.trim()),
-      ec: double.parse(_ecController.text.trim()),
-      moisture: double.parse(_moistureController.text.trim()),
-      temperature: double.parse(_temperatureController.text.trim()),
-      latitude: _coordinateValue(_latitudeController.text, min: -90, max: 90),
-      longitude: _coordinateValue(
-        _longitudeController.text,
-        min: -180,
-        max: 180,
-      ),
+    final latitude = _coordinateValue(
+      _latitudeController.text,
+      min: -90,
+      max: 90,
     );
+    final longitude = _coordinateValue(
+      _longitudeController.text,
+      min: -180,
+      max: 180,
+    );
+    final SoilSampleReading reading;
+    if (_inputMode == _ScanInputMode.bleProbe) {
+      final probeReading = _latestBleReading;
+      if (probeReading == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'No BLE probe readings are available. Choose Manual Input or connect a probe.',
+            ),
+          ),
+        );
+        return;
+      }
+      reading = SoilSampleReading(
+        ph: probeReading.ph,
+        ec: probeReading.ec,
+        moisture: probeReading.moisture,
+        temperature: probeReading.temperature,
+        latitude: latitude,
+        longitude: longitude,
+        source: SoilSampleSource.bleProbe,
+        capturedAt: probeReading.capturedAt,
+      );
+    } else {
+      reading = _manualProbeSource.submitReading(
+        ph: double.parse(_phController.text.trim()),
+        ec: double.parse(_ecController.text.trim()),
+        moisture: double.parse(_moistureController.text.trim()),
+        temperature: double.parse(_temperatureController.text.trim()),
+        latitude: latitude,
+        longitude: longitude,
+      );
+    }
 
     setState(() => _isSubmitting = true);
 
@@ -163,7 +386,7 @@ class _ScanScreenState extends State<ScanScreen> {
       final data = await ApiService.instance.rateSoil(
         reading: reading,
         plantKey: crop.toLowerCase(),
-        submitForReview: _submitForReview,
+        submitForReview: submitForReview,
       );
 
       if (!mounted) {
@@ -243,6 +466,58 @@ class _ScanScreenState extends State<ScanScreen> {
                   'Enter the soil readings, then choose whether to save them privately or submit them for expert review.',
                 ),
                 const SizedBox(height: 24),
+                SegmentedButton<_ScanInputMode>(
+                  segments: const [
+                    ButtonSegment<_ScanInputMode>(
+                      value: _ScanInputMode.manual,
+                      label: Text('Manual Input'),
+                      icon: Icon(Icons.edit_outlined),
+                    ),
+                    ButtonSegment<_ScanInputMode>(
+                      value: _ScanInputMode.bleProbe,
+                      label: Text('BLE Probe (Auto)'),
+                      icon: Icon(Icons.bluetooth_searching),
+                    ),
+                  ],
+                  selected: {_inputMode},
+                  onSelectionChanged: (selection) {
+                    _selectInputMode(selection.first);
+                  },
+                ),
+                if (_inputMode == _ScanInputMode.bleProbe) ...[
+                  const SizedBox(height: 12),
+                  Card(
+                    child: ListTile(
+                      leading: Icon(
+                        _bleConnectionState == ProbeConnectionState.connected
+                            ? Icons.bluetooth_connected
+                            : Icons.bluetooth_disabled_outlined,
+                      ),
+                      title: Text(
+                        _bleConnectionState == ProbeConnectionState.connected
+                            ? 'BLE probe status: Connected'
+                            : 'BLE probe status: Not paired',
+                      ),
+                      subtitle: Text(_bleStatusMessage),
+                    ),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      _gpsLoading
+                          ? Icons.gps_not_fixed
+                          : Icons.my_location_outlined,
+                    ),
+                    title: const Text('Automatic GPS'),
+                    subtitle: Text(_gpsStatus),
+                    trailing: IconButton(
+                      tooltip: 'Retry GPS',
+                      onPressed: _gpsLoading ? null : _fetchCurrentLocation,
+                      icon: const Icon(Icons.refresh),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
                   initialValue: _crop,
                   decoration: const InputDecoration(labelText: 'Target Crop'),
@@ -263,6 +538,7 @@ class _ScanScreenState extends State<ScanScreen> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _phController,
+                  readOnly: _inputMode == _ScanInputMode.bleProbe,
                   keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
@@ -273,6 +549,7 @@ class _ScanScreenState extends State<ScanScreen> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _ecController,
+                  readOnly: _inputMode == _ScanInputMode.bleProbe,
                   keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
@@ -283,6 +560,7 @@ class _ScanScreenState extends State<ScanScreen> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _moistureController,
+                  readOnly: _inputMode == _ScanInputMode.bleProbe,
                   keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
@@ -297,6 +575,7 @@ class _ScanScreenState extends State<ScanScreen> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _temperatureController,
+                  readOnly: _inputMode == _ScanInputMode.bleProbe,
                   keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
                     signed: true,
@@ -322,6 +601,7 @@ class _ScanScreenState extends State<ScanScreen> {
                     Expanded(
                       child: TextFormField(
                         controller: _latitudeController,
+                        readOnly: _inputMode == _ScanInputMode.bleProbe,
                         keyboardType: const TextInputType.numberWithOptions(
                           decimal: true,
                           signed: true,
@@ -343,6 +623,7 @@ class _ScanScreenState extends State<ScanScreen> {
                     Expanded(
                       child: TextFormField(
                         controller: _longitudeController,
+                        readOnly: _inputMode == _ScanInputMode.bleProbe,
                         keyboardType: const TextInputType.numberWithOptions(
                           decimal: true,
                           signed: true,
@@ -367,41 +648,72 @@ class _ScanScreenState extends State<ScanScreen> {
                   height: 280,
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    child: FlutterMap(
-                      mapController: _mapController,
-                      options: MapOptions(
-                        initialCenter: _cabadbaranCenter,
-                        initialZoom: 12,
-                        onMapReady: () {
-                          _mapReady = true;
-                        },
-                        onTap: _onMapTap,
-                      ),
+                    child: Stack(
                       children: [
-                        TileLayer(
-                          urlTemplate:
-                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                          userAgentPackageName: 'com.example.soildex',
-                        ),
-                        if (_selectedLocation case final location?)
-                          MarkerLayer(
-                            markers: [
-                              Marker(
-                                point: location,
-                                width: 40,
-                                height: 48,
-                                child: const Icon(
-                                  Icons.location_on,
-                                  size: 40,
-                                  color: Colors.red,
-                                ),
-                              ),
-                            ],
+                        FlutterMap(
+                          mapController: _mapController,
+                          options: MapOptions(
+                            initialCenter: _cabadbaranCenter,
+                            initialZoom: 12,
+                            interactionOptions: InteractionOptions(
+                              flags:
+                                  InteractiveFlag.pinchZoom |
+                                  InteractiveFlag.doubleTapZoom |
+                                  (_mapPanEnabled
+                                      ? InteractiveFlag.drag |
+                                            InteractiveFlag.flingAnimation
+                                      : 0),
+                            ),
+                            onMapReady: () {
+                              _mapReady = true;
+                            },
+                            onTap: _onMapTap,
                           ),
-                        ExpandableAttributionLayer(
-                          expandedBuilder: (context) => const Padding(
-                            padding: EdgeInsets.all(8),
-                            child: Text('© OpenStreetMap contributors'),
+                          children: [
+                            TileLayer(
+                              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                              userAgentPackageName: 'com.example.soildex',
+                            ),
+                            if (_selectedLocation case final location?)
+                              MarkerLayer(
+                                markers: [
+                                  Marker(
+                                    point: location,
+                                    width: 40,
+                                    height: 48,
+                                    child: const Icon(
+                                      Icons.location_on,
+                                      size: 40,
+                                      color: Colors.red,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ExpandableAttributionLayer(
+                              expandedBuilder: (context) => const Padding(
+                                padding: EdgeInsets.all(8),
+                                child: Text('© OpenStreetMap contributors'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        Positioned(
+                          top: 8,
+                          right: 8,
+                          child: FilledButton.tonalIcon(
+                            onPressed: () {
+                              setState(() => _mapPanEnabled = !_mapPanEnabled);
+                            },
+                            icon: Icon(
+                              _mapPanEnabled
+                                  ? Icons.lock_open
+                                  : Icons.lock_outline,
+                            ),
+                            label: Text(
+                              _mapPanEnabled
+                                  ? 'Lock Map Pan'
+                                  : 'Unlock Map Pan',
+                            ),
                           ),
                         ),
                       ],
@@ -409,47 +721,10 @@ class _ScanScreenState extends State<ScanScreen> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                const Text('Tap the map to set or move the location pin.'),
+                const Text(
+                  'Tap the map to set or move the location pin. Pan is locked by default so page scrolling stays smooth.',
+                ),
                 const SizedBox(height: 16),
-                Text(
-                  'Where should this reading go?',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    ChoiceChip(
-                      label: const Text('Save to My Logs Only'),
-                      selected: !_submitForReview,
-                      onSelected: (_) {
-                        setState(() => _submitForReview = false);
-                      },
-                    ),
-                    ChoiceChip(
-                      label: const Text('Submit for Expert Evaluation'),
-                      selected: _submitForReview,
-                      onSelected: (_) {
-                        setState(() => _submitForReview = true);
-                      },
-                    ),
-                  ],
-                ),
-                if (_submitForReview && !_hasValidCoordinates) ...[
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Expert evaluation requires both valid coordinates. Enter them above or tap the map.',
-                    style: TextStyle(color: Colors.red),
-                  ),
-                ],
-                const SizedBox(height: 8),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.bluetooth_disabled_outlined),
-                  title: const Text('Manual entry active'),
-                  subtitle: const Text(BleSoilProbeSource.unavailableMessage),
-                ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Soil Photo Captured'),
@@ -461,16 +736,41 @@ class _ScanScreenState extends State<ScanScreen> {
                     setState(() => _photoCaptured = value);
                   },
                 ),
-                const SizedBox(height: 16),
-                ElevatedButton(
+                const SizedBox(height: 12),
+                FilledButton.icon(
                   onPressed:
                       _isSubmitting ||
-                          (_submitForReview && !_hasValidCoordinates)
+                          (_inputMode == _ScanInputMode.bleProbe &&
+                              _latestBleReading == null)
                       ? null
-                      : _runScan,
-                  child: Text(
-                    _isSubmitting ? 'Scanning...' : 'Run Diagnostic Scan',
+                      : () => _runScan(submitForReview: false),
+                  icon: const Icon(Icons.save_outlined),
+                  label: Text(
+                    _isSubmitting ? 'Saving…' : 'Save to My Logs (Private)',
                   ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed:
+                      _isSubmitting ||
+                          !_hasValidCoordinates ||
+                          (_inputMode == _ScanInputMode.bleProbe &&
+                              _latestBleReading == null)
+                      ? null
+                      : () => _runScan(submitForReview: true),
+                  icon: const Icon(Icons.fact_check_outlined),
+                  label: Text(
+                    _isSubmitting
+                        ? 'Submitting…'
+                        : 'Submit for Expert Evaluation',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _hasValidCoordinates
+                      ? 'Expert evaluation sends this scan to the review queue.'
+                      : 'Expert evaluation requires valid latitude and longitude; private logs do not.',
+                  style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
             ),

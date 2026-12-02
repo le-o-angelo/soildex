@@ -86,6 +86,10 @@ class SoilScanRecord {
     this.ownerName,
     this.ownerEmail,
     this.status,
+    this.latitude,
+    this.longitude,
+    this.reviewNotes,
+    this.reviewedAt,
   });
 
   final int id;
@@ -105,6 +109,26 @@ class SoilScanRecord {
   final String? ownerName;
   final String? ownerEmail;
   final String? status;
+  final double? latitude;
+  final double? longitude;
+  final String? reviewNotes;
+  final DateTime? reviewedAt;
+
+  bool get hasValidCoordinates {
+    final latitudeValue = latitude;
+    final longitudeValue = longitude;
+    return latitudeValue != null &&
+        longitudeValue != null &&
+        latitudeValue.isFinite &&
+        longitudeValue.isFinite &&
+        latitudeValue >= -90 &&
+        latitudeValue <= 90 &&
+        longitudeValue >= -180 &&
+        longitudeValue <= 180;
+  }
+
+  bool get canSubmitForReview =>
+      status == 'personal_only' && hasValidCoordinates;
 
   factory SoilScanRecord.fromJson(Map<String, dynamic> json) {
     final result = json['result'] is Map<String, dynamic>
@@ -138,9 +162,13 @@ class SoilScanRecord {
       remediationTip: (json['remediation_tip'] ?? result['remediation_tip'] ?? '')
           .toString(),
       createdAt: _asDate(json['created_at']) ?? DateTime.now(),
-      ownerName: json['owner_name']?.toString(),
-      ownerEmail: json['owner_email']?.toString(),
+      ownerName: (json['owner_name'] ?? json['username'])?.toString(),
+      ownerEmail: (json['owner_email'] ?? json['email'])?.toString(),
       status: (json['submission_status'] ?? json['status'])?.toString(),
+      latitude: _asNullableDouble(json['latitude']),
+      longitude: _asNullableDouble(json['longitude']),
+      reviewNotes: json['review_notes']?.toString(),
+      reviewedAt: _asDate(json['reviewed_at']),
     );
   }
 }
@@ -157,6 +185,7 @@ class HeatmapScan {
     required this.temperature,
     this.score,
     this.reviewedAt,
+    this.reviewNotes,
   });
 
   final int id;
@@ -169,6 +198,7 @@ class HeatmapScan {
   final double moisture;
   final double temperature;
   final DateTime? reviewedAt;
+  final String? reviewNotes;
 
   factory HeatmapScan.fromJson(Map<String, dynamic> json) {
     return HeatmapScan(
@@ -182,6 +212,7 @@ class HeatmapScan {
       moisture: _asDouble(json['moisture']),
       temperature: _asDouble(json['temperature']),
       reviewedAt: _asDate(json['reviewed_at']),
+      reviewNotes: json['review_notes']?.toString(),
     );
   }
 }

@@ -17,6 +17,7 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
   List<SoilScanRecord> _scans = const [];
   bool _loading = true;
   String? _error;
+  final Set<int> _submittingScanIds = {};
 
   @override
   void initState() {
@@ -46,6 +47,42 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
         _error = error is ApiException ? error.message : error.toString();
         _loading = false;
       });
+      if (error is ApiException && error.statusCode == 401) {
+        await logOut(context);
+      }
+    }
+  }
+
+  Future<void> _submitForReview(SoilScanRecord scan) async {
+    setState(() => _submittingScanIds.add(scan.id));
+    try {
+      final updated = await ApiService.instance.submitScanForReview(scan.id);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _scans = [
+          for (final item in _scans) item.id == updated.id ? updated : item,
+        ];
+        _submittingScanIds.remove(scan.id);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Scan submitted for expert review.')),
+      );
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _submittingScanIds.remove(scan.id));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is ApiException
+                ? error.message
+                : 'Could not submit scan: $error',
+          ),
+        ),
+      );
       if (error is ApiException && error.statusCode == 401) {
         await logOut(context);
       }
@@ -94,36 +131,65 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
                 else
                   for (final scan in _scans)
                     Card(
-                      child: ListTile(
-                        title: Text(scan.cropName),
-                        subtitle: Text(
-                          'pH ${scan.ph} · ${scan.generalGrade} · '
-                          '${_reviewStatusLabel(scan.status)}\n'
-                          '${formatScanDate(scan.createdAt)}',
-                        ),
-                        isThreeLine: true,
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute<void>(
-                              builder: (context) => ReportScreen(
-                                scan: SoilScan(
-                                  cropName: scan.cropName,
-                                  scannedAt: scan.createdAt,
-                                  ph: scan.ph,
-                                  ec: scan.ec,
-                                  moisture: scan.moisture,
-                                  temperature: scan.temperature,
-                                  visualSoilClass: scan.visualSoilClass,
-                                  generalGrade: scan.generalGrade,
-                                  cropRelativeGrade: scan.cropRelativeGrade,
-                                  remediationTip: scan.remediationTip,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          ListTile(
+                            title: Text(scan.cropName),
+                            subtitle: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'pH ${scan.ph} · ${scan.generalGrade}\n'
+                                  '${formatScanDate(scan.createdAt)}',
+                                ),
+                                const SizedBox(height: 8),
+                                SubmissionStatusBadge(status: scan.status),
+                              ],
+                            ),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute<void>(
+                                  builder: (context) => ReportScreen(
+                                    scan: SoilScan(
+                                      cropName: scan.cropName,
+                                      scannedAt: scan.createdAt,
+                                      ph: scan.ph,
+                                      ec: scan.ec,
+                                      moisture: scan.moisture,
+                                      temperature: scan.temperature,
+                                      visualSoilClass: scan.visualSoilClass,
+                                      generalGrade: scan.generalGrade,
+                                      cropRelativeGrade: scan.cropRelativeGrade,
+                                      remediationTip: scan.remediationTip,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          if (scan.canSubmitForReview)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: OutlinedButton.icon(
+                                  onPressed:
+                                      _submittingScanIds.contains(scan.id)
+                                      ? null
+                                      : () => _submitForReview(scan),
+                                  icon: const Icon(Icons.fact_check_outlined),
+                                  label: Text(
+                                    _submittingScanIds.contains(scan.id)
+                                        ? 'Submitting…'
+                                        : 'Submit for Review',
+                                  ),
                                 ),
                               ),
                             ),
-                          );
-                        },
+                        ],
                       ),
                     ),
               ],
@@ -132,18 +198,5 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
         ),
       ),
     );
-  }
-}
-
-String _reviewStatusLabel(String? status) {
-  switch (status) {
-    case 'pending_review':
-      return 'Pending expert review';
-    case 'approved':
-      return 'Approved';
-    case 'rejected':
-      return 'Rejected';
-    default:
-      return 'Personal log';
   }
 }

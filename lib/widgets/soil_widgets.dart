@@ -66,6 +66,38 @@ class GradeBadge extends StatelessWidget {
   }
 }
 
+class SubmissionStatusBadge extends StatelessWidget {
+  const SubmissionStatusBadge({super.key, required this.status});
+
+  final String? status;
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, color) = switch (status) {
+      'pending_review' => ('Pending Review', Colors.orange.shade800),
+      'approved' => ('Approved', Colors.green.shade800),
+      'rejected' => ('Rejected', Colors.red.shade800),
+      _ => ('Personal', soilForest),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+}
+
 class RoleBadge extends StatelessWidget {
   const RoleBadge({super.key, required this.role});
 
