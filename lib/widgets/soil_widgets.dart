@@ -59,7 +59,10 @@ Future<void> logOut(BuildContext context) async {
   }
   Navigator.pushAndRemoveUntil(
     context,
-    MaterialPageRoute<void>(builder: (context) => const AuthScreen()),
+    MaterialPageRoute<void>(
+      builder: (context) =>
+          const AuthScreen(initialMessage: 'You have been logged out.'),
+    ),
     (route) => false,
   );
 }
@@ -72,7 +75,7 @@ class LogoutButton extends StatelessWidget {
     return TextButton(
       onPressed: () => logOut(context),
       style: TextButton.styleFrom(foregroundColor: Colors.white),
-      child: const Text('Log Out'),
+      child: const Text('Logout'),
     );
   }
 }

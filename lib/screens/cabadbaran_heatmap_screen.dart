@@ -78,6 +78,12 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
 
   List<HeatmapScan> _scans = const [];
   _HeatmapParameter _selectedParameter = _HeatmapParameter.grade;
+  String _selectedWindow = '12m';
+  String? _selectedMonth;
+  String? _selectedWeek;
+  DateTime? _windowEnd;
+  List<String> _weeksInSelectedMonth = const [];
+  DateTime? _updatedAsOf;
   bool _loading = true;
   String? _error;
 
@@ -88,17 +94,43 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
   }
 
   Future<void> _loadHeatmap() async {
+    final windowMonths = _selectedWindow == '6m' ? 6 : 12;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final scans = await ApiService.instance.fetchCabadbaranHeatmap();
+      final data = await ApiService.instance.fetchCabadbaranHeatmap(
+        preset: _selectedMonth == null && _selectedWeek == null
+            ? _windowEnd == null
+                  ? _selectedWindow
+                  : null
+            : null,
+        startDate:
+            _windowEnd == null ||
+                _selectedMonth != null ||
+                _selectedWeek != null
+            ? null
+            : _shiftMonths(_windowEnd!, -windowMonths),
+        endDate: _selectedMonth != null || _selectedWeek != null
+            ? null
+            : _windowEnd,
+        month: _selectedWeek == null ? _selectedMonth : null,
+        week: _selectedWeek,
+      );
       if (!mounted) {
         return;
       }
       setState(() {
-        _scans = scans;
+        _scans = data.scans;
+        _updatedAsOf = data.updatedAsOf;
+        if (_selectedMonth != null && _selectedWeek == null) {
+          _weeksInSelectedMonth = {
+            for (final scan in data.scans)
+              if (_timelineDate(scan) case final date?)
+                if (_monthKey(date) == _selectedMonth) _isoWeekKey(date),
+          }.toList()..sort((left, right) => right.compareTo(left));
+        }
         _loading = false;
       });
     } catch (error) {
@@ -138,6 +170,137 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
         .toDouble();
   }
 
+  DateTime? _timelineDate(HeatmapScan scan) =>
+      scan.reviewedAt ?? scan.createdAt;
+
+  String _monthKey(DateTime date) =>
+      '${date.year}-${date.month.toString().padLeft(2, '0')}';
+
+  String _monthLabel(String key) {
+    final parts = key.split('-');
+    final date = DateTime(int.parse(parts[0]), int.parse(parts[1]));
+    return '${_monthNames[date.month - 1]} ${date.year}';
+  }
+
+  List<String> get _availableMonths {
+    final months = <String>{
+      for (final scan in _scans)
+        if (_timelineDate(scan) case final date?) _monthKey(date),
+    }.toList()..sort((left, right) => right.compareTo(left));
+    if (_selectedMonth != null && !months.contains(_selectedMonth)) {
+      months.insert(0, _selectedMonth!);
+    }
+    return months;
+  }
+
+  List<String> get _availableWeeks {
+    if (_selectedMonth == null) return const [];
+    final weeks = [..._weeksInSelectedMonth];
+    if (_selectedWeek != null && !weeks.contains(_selectedWeek)) {
+      weeks.insert(0, _selectedWeek!);
+    }
+    return weeks;
+  }
+
+  Future<void> _selectWindow(String? window) async {
+    if (window == null) return;
+    setState(() {
+      _selectedWindow = window;
+      _selectedMonth = null;
+      _selectedWeek = null;
+      _windowEnd = null;
+      _weeksInSelectedMonth = const [];
+    });
+    await _loadHeatmap();
+  }
+
+  Future<void> _selectMonth(String month) async {
+    setState(() {
+      _selectedMonth = month;
+      _selectedWeek = null;
+      _windowEnd = null;
+      _weeksInSelectedMonth = const [];
+    });
+    await _loadHeatmap();
+  }
+
+  Future<void> _pickMonth() async {
+    final now = DateTime.now();
+    final initialDate = _selectedMonth == null
+        ? now
+        : DateTime(
+            int.parse(_selectedMonth!.substring(0, 4)),
+            int.parse(_selectedMonth!.substring(5, 7)),
+          );
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate.isAfter(now) ? now : initialDate,
+      firstDate: DateTime(2000),
+      lastDate: now,
+      helpText: 'Choose a date in the month to view',
+    );
+    if (picked == null || !mounted) return;
+    await _selectMonth(_monthKey(picked));
+  }
+
+  Future<void> _selectWeek(String? week) async {
+    setState(() {
+      _selectedWeek = week?.isEmpty == true ? null : week;
+      _windowEnd = null;
+    });
+    await _loadHeatmap();
+  }
+
+  bool get _showPeriodStepper =>
+      _selectedWindow != 'all' ||
+      _selectedMonth != null ||
+      _selectedWeek != null;
+
+  bool get _canStepForward {
+    final currentMonth = _monthKey(DateTime.now().toUtc());
+    if (_selectedWeek != null) {
+      return _selectedWeek!.compareTo(_isoWeekKey(DateTime.now().toUtc())) < 0;
+    }
+    if (_selectedMonth != null) {
+      return _selectedMonth!.compareTo(currentMonth) < 0;
+    }
+    final windowEnd = _windowEnd;
+    return windowEnd != null && windowEnd.isBefore(DateTime.now().toUtc());
+  }
+
+  Future<void> _stepPeriod(int direction) async {
+    if (direction > 0 && !_canStepForward) return;
+
+    if (_selectedWeek case final week?) {
+      final parts = week.split('-W');
+      final firstDay = DateTime.utc(int.parse(parts[0]), 1, 4);
+      final firstMonday = firstDay.subtract(
+        Duration(days: firstDay.weekday - 1),
+      );
+      final nextWeek = firstMonday.add(
+        Duration(days: (int.parse(parts[1]) - 1 + direction) * 7),
+      );
+      setState(() {
+        _selectedWeek = _isoWeekKey(nextWeek);
+        _selectedMonth = _monthKey(nextWeek);
+        _weeksInSelectedMonth = const [];
+      });
+    } else if (_selectedMonth case final month?) {
+      final date = DateTime.utc(
+        int.parse(month.substring(0, 4)),
+        int.parse(month.substring(5, 7)),
+      );
+      final nextMonth = _shiftMonths(date, direction);
+      setState(() => _selectedMonth = _monthKey(nextMonth));
+    } else {
+      final now = DateTime.now().toUtc();
+      final currentEnd = _windowEnd ?? now;
+      final nextEnd = _shiftMonths(currentEnd, direction);
+      setState(() => _windowEnd = nextEnd.isAfter(now) ? now : nextEnd);
+    }
+    await _loadHeatmap();
+  }
+
   Color _colorFor(HeatmapScan scan) {
     final ramp = _selectedParameter.colorRamp;
     final value = _normalizedValue(scan);
@@ -145,6 +308,26 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
       return Color.lerp(ramp[0], ramp[1], value * 2) ?? ramp[0];
     }
     return Color.lerp(ramp[1], ramp[2], (value - 0.5) * 2) ?? ramp[2];
+  }
+
+  String _metadataTimestamp(DateTime value) {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${value.day} ${months[value.month - 1]} ${value.year} · '
+        '${value.hour.toString().padLeft(2, '0')}:'
+        '${value.minute.toString().padLeft(2, '0')}';
   }
 
   @override
@@ -219,46 +402,178 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Cabadbaran City Soil Heatmap',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 2),
-          Text(
-            'Approved soil scans within 25 km',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          const SizedBox(height: 8),
           Row(
             children: [
               Expanded(
-                child: DropdownButtonFormField<_HeatmapParameter>(
-                  initialValue: _selectedParameter,
-                  decoration: const InputDecoration(
-                    labelText: 'Map parameter',
-                    isDense: true,
-                  ),
-                  items: [
-                    for (final parameter in _HeatmapParameter.values)
-                      DropdownMenuItem(
-                        value: parameter,
-                        child: Text(parameter.label),
-                      ),
-                  ],
-                  onChanged: (parameter) {
-                    if (parameter != null) {
-                      setState(() => _selectedParameter = parameter);
-                    }
-                  },
+                child: Text(
+                  'Cabadbaran City Soil Heatmap',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
-              const SizedBox(width: 8),
               IconButton(
                 tooltip: 'Refresh heatmap',
-                onPressed: _loadHeatmap,
+                onPressed: _loading ? null : _loadHeatmap,
+                visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.refresh),
               ),
             ],
+          ),
+          Text(
+            'Updated: ${_updatedAsOf == null ? '—' : _metadataTimestamp(_updatedAsOf!)} · Tap a point for details',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final controlWidth = constraints.maxWidth < 296
+                  ? constraints.maxWidth
+                  : ((constraints.maxWidth - 8) / 2)
+                        .clamp(144.0, 220.0)
+                        .toDouble();
+              Widget dropdownText(String text) =>
+                  Text(text, maxLines: 1, overflow: TextOverflow.ellipsis);
+
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(
+                    width: controlWidth,
+                    child: DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: _selectedWindow,
+                      decoration: const InputDecoration(
+                        labelText: 'Timeline',
+                        isDense: true,
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: '12m',
+                          child: dropdownText('Last 12 months'),
+                        ),
+                        DropdownMenuItem(
+                          value: '6m',
+                          child: dropdownText('Last 6 months'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'all',
+                          child: dropdownText('All time'),
+                        ),
+                      ],
+                      onChanged: _selectWindow,
+                    ),
+                  ),
+                  if (_showPeriodStepper)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Previous period',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _stepPeriod(-1),
+                          icon: const Icon(Icons.chevron_left),
+                        ),
+                        IconButton(
+                          tooltip: 'Next period',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _canStepForward
+                              ? () => _stepPeriod(1)
+                              : null,
+                          icon: const Icon(Icons.chevron_right),
+                        ),
+                      ],
+                    ),
+                  SizedBox(
+                    width: controlWidth,
+                    child: DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      key: ValueKey(_selectedMonth ?? ''),
+                      initialValue: _selectedMonth ?? '',
+                      decoration: const InputDecoration(
+                        labelText: 'Month',
+                        isDense: true,
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: '',
+                          child: dropdownText('All months'),
+                        ),
+                        for (final month in _availableMonths)
+                          DropdownMenuItem(
+                            value: month,
+                            child: dropdownText(_monthLabel(month)),
+                          ),
+                        DropdownMenuItem(
+                          value: '__choose_month__',
+                          child: dropdownText('Choose another month…'),
+                        ),
+                      ],
+                      onChanged: (month) {
+                        if (month == null) return;
+                        if (month == '__choose_month__') {
+                          _pickMonth();
+                        } else if (month.isEmpty) {
+                          _selectWindow(_selectedWindow);
+                        } else {
+                          _selectMonth(month);
+                        }
+                      },
+                    ),
+                  ),
+                  SizedBox(
+                    width: controlWidth,
+                    child: DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: _selectedWeek ?? '',
+                      decoration: const InputDecoration(
+                        labelText: 'Week',
+                        isDense: true,
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: '',
+                          child: dropdownText('All weeks'),
+                        ),
+                        for (final week in _availableWeeks)
+                          DropdownMenuItem(
+                            value: week,
+                            child: dropdownText(_weekLabel(week)),
+                          ),
+                      ],
+                      onChanged: _selectedMonth == null ? null : _selectWeek,
+                    ),
+                  ),
+                  SizedBox(
+                    width: controlWidth,
+                    child: DropdownButtonFormField<_HeatmapParameter>(
+                      isExpanded: true,
+                      initialValue: _selectedParameter,
+                      decoration: const InputDecoration(
+                        labelText: 'Map parameter',
+                        isDense: true,
+                      ),
+                      items: [
+                        for (final parameter in _HeatmapParameter.values)
+                          DropdownMenuItem(
+                            value: parameter,
+                            child: dropdownText(parameter.label),
+                          ),
+                      ],
+                      onChanged: (parameter) {
+                        if (parameter != null) {
+                          setState(() => _selectedParameter = parameter);
+                        }
+                      },
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -344,8 +659,10 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
               Text('EC: ${scan.ec} dS/m'),
               Text('Moisture: ${scan.moisture}%'),
               Text('Temperature: ${scan.temperature} °C'),
+              if (scan.createdAt != null)
+                Text('Recorded ${formatScanDateTime(scan.createdAt!)}'),
               if (scan.reviewedAt != null)
-                Text('Reviewed ${formatScanDate(scan.reviewedAt!)}'),
+                Text('Reviewed ${formatScanDateTime(scan.reviewedAt!)}'),
               const SizedBox(height: 12),
               Text(
                 'Review notes',
@@ -367,6 +684,55 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
     final score = scan.score;
     return score == null ? 'rating unavailable' : '${formatPercent(score)}%';
   }
+}
+
+DateTime _shiftMonths(DateTime value, int months) {
+  final monthIndex = value.year * 12 + value.month - 1 + months;
+  final year = monthIndex ~/ 12;
+  final month = monthIndex % 12 + 1;
+  final lastDay = DateTime.utc(year, month + 1, 0).day;
+  return DateTime.utc(
+    year,
+    month,
+    value.day > lastDay ? lastDay : value.day,
+    value.hour,
+    value.minute,
+    value.second,
+    value.millisecond,
+    value.microsecond,
+  );
+}
+
+const _monthNames = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+String _isoWeekKey(DateTime value) {
+  final date = DateTime.utc(value.year, value.month, value.day);
+  final thursday = date.add(Duration(days: 4 - date.weekday));
+  final weekYear = thursday.year;
+  final firstThursday = DateTime.utc(weekYear, 1, 4);
+  final firstWeekThursday = firstThursday.add(
+    Duration(days: 4 - firstThursday.weekday),
+  );
+  final week = 1 + thursday.difference(firstWeekThursday).inDays ~/ 7;
+  return '$weekYear-W${week.toString().padLeft(2, '0')}';
+}
+
+String _weekLabel(String key) {
+  final weekNumber = key.substring(key.indexOf('W') + 1);
+  return 'Week $weekNumber';
 }
 
 class _HeatmapLegend extends StatelessWidget {

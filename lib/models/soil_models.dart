@@ -372,6 +372,7 @@ class HeatmapScan {
     required this.ec,
     required this.moisture,
     required this.temperature,
+    this.createdAt,
     this.score,
     this.reviewedAt,
     this.reviewNotes,
@@ -386,6 +387,7 @@ class HeatmapScan {
   final double ec;
   final double moisture;
   final double temperature;
+  final DateTime? createdAt;
   final DateTime? reviewedAt;
   final String? reviewNotes;
 
@@ -400,10 +402,18 @@ class HeatmapScan {
       ec: _asDouble(json['ec']),
       moisture: _asDouble(json['moisture']),
       temperature: _asDouble(json['temperature']),
+      createdAt: _asDate(json['created_at']),
       reviewedAt: _asDate(json['reviewed_at']),
       reviewNotes: json['review_notes']?.toString(),
     );
   }
+}
+
+class HeatmapData {
+  const HeatmapData({required this.scans, this.updatedAsOf});
+
+  final List<HeatmapScan> scans;
+  final DateTime? updatedAsOf;
 }
 
 class CropCount {
@@ -522,6 +532,13 @@ String formatScanDate(DateTime date) {
   ];
   final local = date.toLocal();
   return '${local.day} ${months[local.month - 1]} ${local.year}';
+}
+
+String formatScanDateTime(DateTime date) {
+  final local = date.toLocal();
+  final hour = local.hour.toString().padLeft(2, '0');
+  final minute = local.minute.toString().padLeft(2, '0');
+  return '${formatScanDate(local)} · $hour:$minute';
 }
 
 String formatPercent(double value) {

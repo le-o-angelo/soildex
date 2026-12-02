@@ -276,19 +276,45 @@ class ApiService {
     return SoilScanRecord.fromJson(_decodeMap(response));
   }
 
-  Future<List<HeatmapScan>> fetchCabadbaranHeatmap({
+  Future<HeatmapData> fetchCabadbaranHeatmap({
     double radiusKm = 25,
+    String? window,
+    String? preset,
+    DateTime? startDate,
+    DateTime? endDate,
+    String? month,
+    String? week,
   }) async {
-    final uri = Uri.parse('${ApiConfig.baseUrl}/heatmap/cabadbaran')
-        .replace(queryParameters: {'radius_km': '$radiusKm'});
+    final uri = Uri.parse('${ApiConfig.baseUrl}/heatmap/cabadbaran').replace(
+      queryParameters: {
+        'radius_km': '$radiusKm',
+        'window': ?window,
+        'preset': ?preset,
+        'start_date': ?startDate?.toIso8601String(),
+        'end_date': ?endDate?.toIso8601String(),
+        'month': ?month,
+        'week': ?week,
+      },
+    );
     final response = await _send(() => http.get(uri, headers: _headers()));
     final body = _decodeBody(response);
-    if (body is! List) {
+    final responseMap = body is Map<String, dynamic> ? body : null;
+    final scans = body is List
+        ? body
+        : responseMap?['scans'] is List
+        ? responseMap!['scans'] as List<dynamic>
+        : null;
+    if (scans == null) {
       throw const ApiException('Unexpected heatmap data from the server.');
     }
-    return body
-        .map((item) => HeatmapScan.fromJson(item as Map<String, dynamic>))
-        .toList();
+    return HeatmapData(
+      scans: scans
+          .map((item) => HeatmapScan.fromJson(item as Map<String, dynamic>))
+          .toList(),
+      updatedAsOf: DateTime.tryParse(
+        responseMap?['updated_as_of']?.toString() ?? '',
+      ),
+    );
   }
 
   Future<List<UserProfile>> fetchUsers() async {

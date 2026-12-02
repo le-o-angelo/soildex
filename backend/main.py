@@ -1,6 +1,8 @@
+import calendar
 import os
+import re
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import AsyncGenerator, Literal, Optional
 
 import jwt
@@ -1329,37 +1331,217 @@ def review_expert_scan(
 @app.get("/heatmap/cabadbaran")
 def cabadbaran_heatmap(
     radius_km: float = Query(default=25, gt=0, le=100),
+    window: Optional[str] = Query(default=None),
+    preset: Optional[str] = Query(default=None),
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    month: Optional[str] = Query(default=None),
+    week: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
 ):
+    now = datetime.now(timezone.utc)
+    start_bound, end_bound = _heatmap_time_bounds(
+        now=now,
+        window=window,
+        preset=preset,
+        start_date=start_date,
+        end_date=end_date,
+        month=month,
+        week=week,
+    )
+    reviewed_or_created_at = func.coalesce(
+        SoilScan.reviewed_at, SoilScan.created_at
+    )
     cabadbaran = WKTElement("POINT(125.5347 9.1228)", srid=4326)
+    filters = [
+        SoilScan.submission_status == "approved",
+        SoilScan.latitude.is_not(None),
+        SoilScan.longitude.is_not(None),
+        func.ST_DWithin(SoilScan.location, cabadbaran, radius_km * 1000),
+    ]
+    if start_bound is not None:
+        filters.append(reviewed_or_created_at >= start_bound)
+    if end_bound is not None:
+        filters.append(reviewed_or_created_at < end_bound)
+
     scans = db.scalars(
         select(SoilScan)
-        .where(
-            SoilScan.submission_status == "approved",
-            SoilScan.latitude.is_not(None),
-            SoilScan.longitude.is_not(None),
-            func.ST_DWithin(SoilScan.location, cabadbaran, radius_km * 1000),
-        )
-        .order_by(SoilScan.created_at.desc(), SoilScan.id.desc())
+        .where(*filters)
+        .order_by(reviewed_or_created_at.desc(), SoilScan.id.desc())
     ).all()
-    return [
-        {
-            "id": scan.id,
-            "latitude": scan.latitude,
-            "longitude": scan.longitude,
-            "grade": scan.result.get("grade"),
-            "score": scan.result.get(
-                "score", scan.result.get("rating_percent", scan.result.get("rating"))
-            ),
-            "rating": scan.result.get(
-                "rating", scan.result.get("rating_percent", scan.result.get("score"))
-            ),
-            "ph": scan.ph,
-            "ec": scan.ec,
-            "moisture": scan.moisture,
-            "temperature": scan.temperature,
-            "reviewed_at": scan.reviewed_at,
-            "review_notes": scan.review_notes,
-        }
+    reviewed_times = [
+        _utc_datetime(scan.reviewed_at)
         for scan in scans
+        if scan.reviewed_at is not None
     ]
+    updated_as_of = max(reviewed_times) if reviewed_times else now
+    return {
+        "scans": [
+            {
+                "id": scan.id,
+                "latitude": scan.latitude,
+                "longitude": scan.longitude,
+                "grade": scan.result.get("grade"),
+                "score": scan.result.get(
+                    "score",
+                    scan.result.get("rating_percent", scan.result.get("rating")),
+                ),
+                "rating": scan.result.get(
+                    "rating",
+                    scan.result.get("rating_percent", scan.result.get("score")),
+                ),
+                "ph": scan.ph,
+                "ec": scan.ec,
+                "moisture": scan.moisture,
+                "temperature": scan.temperature,
+                "created_at": _utc_datetime(scan.created_at).isoformat(),
+                "reviewed_at": (
+                    _utc_datetime(scan.reviewed_at).isoformat()
+                    if scan.reviewed_at is not None
+                    else None
+                ),
+                "review_notes": scan.review_notes,
+            }
+            for scan in scans
+        ],
+        "updated_as_of": updated_as_of.isoformat(),
+    }
+
+
+def _utc_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _parse_heatmap_bound(
+    value: Optional[str], *, label: str, is_end: bool = False
+) -> Optional[datetime]:
+    if value is None:
+        return None
+    value = value.strip()
+    is_date_only = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", value))
+    try:
+        if is_date_only:
+            parsed = datetime.combine(
+                date.fromisoformat(value), time.min, tzinfo=timezone.utc
+            )
+        else:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            parsed = _utc_datetime(parsed)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} must be an ISO date or datetime.",
+        ) from error
+
+    if is_end:
+        parsed += timedelta(days=1) if is_date_only else timedelta(microseconds=1)
+    return parsed
+
+
+def _subtract_months(value: datetime, months: int) -> datetime:
+    month_index = value.year * 12 + value.month - 1 - months
+    year, zero_based_month = divmod(month_index, 12)
+    month = zero_based_month + 1
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return value.replace(year=year, month=month, day=day)
+
+
+def _heatmap_time_bounds(
+    *,
+    now: datetime,
+    window: Optional[str],
+    preset: Optional[str],
+    start_date: Optional[str],
+    end_date: Optional[str],
+    month: Optional[str],
+    week: Optional[str],
+) -> tuple[Optional[datetime], Optional[datetime]]:
+    if window and preset and window.lower() != preset.lower():
+        raise HTTPException(
+            status_code=400,
+            detail="Use either window or preset, or provide the same value for both.",
+        )
+    if month and week:
+        raise HTTPException(
+            status_code=400,
+            detail="Choose either month or week, not both.",
+        )
+
+    selected_window = (window or preset or "").lower()
+    if selected_window not in ("", "6m", "12m", "all"):
+        raise HTTPException(
+            status_code=400,
+            detail="window must be one of: 6m, 12m, all.",
+        )
+
+    start_bound = _parse_heatmap_bound(start_date, label="start_date")
+    end_bound = _parse_heatmap_bound(
+        end_date, label="end_date", is_end=True
+    )
+    if start_bound is not None and end_bound is not None:
+        if start_bound >= end_bound:
+            raise HTTPException(
+                status_code=400,
+                detail="start_date must be earlier than end_date.",
+            )
+
+    if month is not None:
+        if not re.fullmatch(r"\d{4}-\d{2}", month):
+            raise HTTPException(
+                status_code=400, detail="month must use YYYY-MM format."
+            )
+        try:
+            month_start_date = date.fromisoformat(f"{month}-01")
+        except ValueError as error:
+            raise HTTPException(
+                status_code=400, detail="month must use YYYY-MM format."
+            ) from error
+        next_month_year = month_start_date.year + (
+            1 if month_start_date.month == 12 else 0
+        )
+        next_month_number = (
+            1
+            if month_start_date.month == 12
+            else month_start_date.month + 1
+        )
+        next_month = date(next_month_year, next_month_number, 1)
+        month_start = datetime.combine(
+            month_start_date, time.min, tzinfo=timezone.utc
+        )
+        month_end = datetime.combine(next_month, time.min, tzinfo=timezone.utc)
+        start_bound = max(filter(None, (start_bound, month_start)), default=None)
+        end_bound = min(filter(None, (end_bound, month_end)), default=None)
+
+    if week is not None:
+        match = re.fullmatch(r"(\d{4})-W(\d{2})", week.upper())
+        if match is None:
+            raise HTTPException(
+                status_code=400, detail="week must use YYYY-Www format."
+            )
+        try:
+            week_start_date = date.fromisocalendar(
+                int(match.group(1)), int(match.group(2)), 1
+            )
+        except ValueError as error:
+            raise HTTPException(
+                status_code=400, detail="week must be a valid ISO week."
+            ) from error
+        week_end_date = week_start_date + timedelta(days=7)
+        week_start = datetime.combine(
+            week_start_date, time.min, tzinfo=timezone.utc
+        )
+        week_end = datetime.combine(week_end_date, time.min, tzinfo=timezone.utc)
+        start_bound = max(filter(None, (start_bound, week_start)), default=None)
+        end_bound = min(filter(None, (end_bound, week_end)), default=None)
+
+    if selected_window in ("6m", "12m"):
+        window_start = _subtract_months(now, 6 if selected_window == "6m" else 12)
+        start_bound = max(filter(None, (start_bound, window_start)), default=None)
+    elif not selected_window and not any(
+        (start_date, end_date, month, week)
+    ):
+        start_bound = _subtract_months(now, 12)
+
+    return start_bound, end_bound

@@ -46,6 +46,15 @@ PH_OFFSETS = (-0.2, -0.1, 0.0, 0.15, 0.25, 0.5)
 EC_OFFSETS = (-0.15, -0.1, 0.0, 0.15, 0.25, 0.5)
 MOISTURE_OFFSETS = (-8, -4, 0, 4, 9, 9)
 TEMPERATURE_OFFSETS = (-3.0, -1.5, 0.0, 1.2, 2.4, 4.5)
+RECENT_DAY_OFFSETS = (0, 2, 6, 13, 20, 34, 55, 85, 125, 175, 240, 310, 350)
+HISTORICAL_DATES = (
+    datetime(2025, 3, 15, 9, tzinfo=timezone.utc),
+    datetime(2025, 6, 12, 9, tzinfo=timezone.utc),
+    datetime(2025, 9, 22, 9, tzinfo=timezone.utc),
+    datetime(2024, 12, 10, 9, tzinfo=timezone.utc),
+    datetime(2024, 7, 16, 9, tzinfo=timezone.utc),
+    datetime(2023, 10, 5, 9, tzinfo=timezone.utc),
+)
 
 
 def build_result(ph: float, ec: float, moisture: float, temperature: float) -> dict:
@@ -109,73 +118,167 @@ def get_or_create_users(db: Session, password: str) -> dict[str, User]:
     return users
 
 
-def seed_scans(db: Session, users: dict[str, User]) -> int:
+def seed_scans(
+    db: Session, users: dict[str, User]
+) -> tuple[int, datetime, datetime, int]:
     agronomist_ids = (
         users["agronomist.luz"].id,
         users["agronomist.ramon"].id,
     )
-    seeded_count = 0
     now = datetime.now(timezone.utc)
+    demo_user_ids = [user.id for user in users.values()]
+    existing_demo_scans = db.scalars(
+        select(SoilScan).where(
+            SoilScan.user_id.in_(demo_user_ids),
+            SoilScan.review_notes.like("Demo agronomist review for %"),
+        )
+    ).all()
+    for scan in existing_demo_scans:
+        db.delete(scan)
+    db.flush()
+
+    seeded_dates: list[datetime] = []
+    historical_count = 0
+    seeded_count = 0
 
     for barangay_index, (barangay, center_lat, center_lon) in enumerate(BARANGAYS):
         for sample_index, (lat_offset, lon_offset) in enumerate(SAMPLE_OFFSETS):
-            user = users[DEMO_USERS[(barangay_index + sample_index) % len(DEMO_USERS)][0]]
             latitude = round(center_lat + lat_offset, 6)
             longitude = round(center_lon + lon_offset, 6)
-            existing = db.scalar(
-                select(SoilScan.id).where(
-                    SoilScan.user_id == user.id,
-                    SoilScan.latitude == latitude,
-                    SoilScan.longitude == longitude,
+            for period_index, days_ago in enumerate(RECENT_DAY_OFFSETS):
+                created_at = now - timedelta(
+                    days=days_ago,
+                    hours=(barangay_index * 3 + sample_index * 2) % 12,
                 )
-            )
-            if existing is not None:
-                continue
-
-            ph = round(PH_BASE[barangay_index] + PH_OFFSETS[sample_index], 2)
-            ec = round(EC_BASE[barangay_index] + EC_OFFSETS[sample_index], 2)
-            moisture = MOISTURE_BASE[barangay_index] + MOISTURE_OFFSETS[sample_index]
-            temperature = round(
-                max(
-                    24.5,
-                    min(
-                        32.0,
-                        TEMPERATURE_BASE[barangay_index]
-                        + TEMPERATURE_OFFSETS[sample_index],
-                    ),
-                ),
-                1,
-            )
-            reviewer_id = agronomist_ids[(barangay_index + sample_index) % 2]
-            created_at = now - timedelta(days=barangay_index * 4 + sample_index)
-
-            db.add(
-                SoilScan(
-                    user_id=user.id,
-                    ph=ph,
-                    moisture=moisture,
-                    ec=ec,
-                    temperature=temperature,
-                    plant="rice",
-                    latitude=latitude,
-                    longitude=longitude,
-                    location=WKTElement(
-                        f"POINT({longitude} {latitude})", srid=4326
-                    ),
-                    submission_status="approved",
-                    reviewed_by=reviewer_id,
-                    reviewed_at=created_at,
-                    review_notes=f"Demo agronomist review for {barangay}.",
-                    result={
-                        **build_result(ph, ec, moisture, temperature),
-                        "location_label": f"{barangay}, Cabadbaran City",
-                    },
-                    created_at=created_at,
+                seeded_count += _add_demo_scan(
+                    db,
+                    users,
+                    agronomist_ids,
+                    barangay,
+                    barangay_index,
+                    sample_index,
+                    period_index,
+                    latitude,
+                    longitude,
+                    created_at,
                 )
-            )
-            seeded_count += 1
+                seeded_dates.append(created_at)
 
-    return seeded_count
+            for historical_index, historical_date in enumerate(HISTORICAL_DATES):
+                period_index = len(RECENT_DAY_OFFSETS) + historical_index
+                created_at = historical_date + timedelta(
+                    days=(barangay_index + sample_index) % 7,
+                    hours=(barangay_index * 2 + sample_index) % 10,
+                )
+                seeded_count += _add_demo_scan(
+                    db,
+                    users,
+                    agronomist_ids,
+                    barangay,
+                    barangay_index,
+                    sample_index,
+                    period_index,
+                    latitude,
+                    longitude,
+                    created_at,
+                )
+                seeded_dates.append(created_at)
+                historical_count += 1
+
+    return (
+        seeded_count,
+        min(seeded_dates),
+        max(seeded_dates),
+        historical_count,
+    )
+
+
+def _add_demo_scan(
+    db: Session,
+    users: dict[str, User],
+    agronomist_ids: tuple[int, int],
+    barangay: str,
+    barangay_index: int,
+    sample_index: int,
+    period_index: int,
+    latitude: float,
+    longitude: float,
+    created_at: datetime,
+) -> int:
+    user = users[
+        DEMO_USERS[
+            (barangay_index + sample_index + period_index) % len(DEMO_USERS)
+        ][0]
+    ]
+    reading_variation = (period_index % 5 - 2)
+    ph = round(
+        PH_BASE[barangay_index]
+        + PH_OFFSETS[sample_index]
+        + reading_variation * 0.04,
+        2,
+    )
+    ec = round(
+        max(
+            0.1,
+            EC_BASE[barangay_index]
+            + EC_OFFSETS[sample_index]
+            + (period_index % 4 - 1.5) * 0.05,
+        ),
+        2,
+    )
+    moisture = int(
+        max(
+            18,
+            min(
+                75,
+                MOISTURE_BASE[barangay_index]
+                + MOISTURE_OFFSETS[sample_index]
+                + reading_variation * 2,
+            ),
+        )
+    )
+    temperature = round(
+        max(
+            24.5,
+            min(
+                32.0,
+                TEMPERATURE_BASE[barangay_index]
+                + TEMPERATURE_OFFSETS[sample_index]
+                + reading_variation * 0.4,
+            ),
+        ),
+        1,
+    )
+    reviewer_id = agronomist_ids[period_index % len(agronomist_ids)]
+    reviewed_at = created_at + timedelta(
+        hours=1 + (barangay_index + sample_index + period_index) % 8
+    )
+    db.add(
+        SoilScan(
+            user_id=user.id,
+            ph=ph,
+            moisture=moisture,
+            ec=ec,
+            temperature=temperature,
+            plant="rice",
+            latitude=latitude,
+            longitude=longitude,
+            location=WKTElement(f"POINT({longitude} {latitude})", srid=4326),
+            submission_status="approved",
+            reviewed_by=reviewer_id,
+            reviewed_at=reviewed_at,
+            review_notes=(
+                f"Demo agronomist review for {barangay}. "
+                f"Seeded reading from {created_at.date().isoformat()}."
+            ),
+            result={
+                **build_result(ph, ec, moisture, temperature),
+                "location_label": f"{barangay}, Cabadbaran City",
+            },
+            created_at=created_at,
+        )
+    )
+    return 1
 
 
 def main() -> None:
@@ -190,7 +293,9 @@ def main() -> None:
     with SessionLocal() as db:
         try:
             users = get_or_create_users(db, password)
-            seeded_scans = seed_scans(db, users)
+            seeded_scans, first_scan, last_scan, historical_scans = seed_scans(
+                db, users
+            )
             db.commit()
         except Exception:
             db.rollback()
@@ -198,7 +303,11 @@ def main() -> None:
 
     print(
         f"Demo data ready: {len(DEMO_USERS)} users available; "
-        f"{seeded_scans} approved scans added across {len(BARANGAYS)} barangays."
+        f"{seeded_scans} approved scans seeded across {len(BARANGAYS)} "
+        f"barangays ({seeded_scans - historical_scans} recent and "
+        f"{historical_scans} historical). "
+        f"Created-date range: {first_scan.isoformat()} through "
+        f"{last_scan.isoformat()}."
     )
 
 

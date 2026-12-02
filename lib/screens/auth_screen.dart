@@ -4,9 +4,14 @@ import '../services/api_service.dart';
 import 'dashboard_screen.dart';
 
 class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key, this.initialRegister = false});
+  const AuthScreen({
+    super.key,
+    this.initialRegister = false,
+    this.initialMessage,
+  });
 
   final bool initialRegister;
+  final String? initialMessage;
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -17,9 +22,12 @@ class _AuthScreenState extends State<AuthScreen> {
   final _usernameController = TextEditingController();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
+  final _confirmPasswordController = TextEditingController();
 
   late bool _isRegistering;
   bool _isSubmitting = false;
+  bool _showPassword = false;
+  bool _showConfirmPassword = false;
   String? _error;
   bool _validationError = false;
 
@@ -27,6 +35,14 @@ class _AuthScreenState extends State<AuthScreen> {
   void initState() {
     super.initState();
     _isRegistering = widget.initialRegister;
+    if (widget.initialMessage != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(widget.initialMessage!)));
+        }
+      });
+    }
   }
 
   @override
@@ -34,7 +50,39 @@ class _AuthScreenState extends State<AuthScreen> {
     _usernameController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
+    _confirmPasswordController.dispose();
     super.dispose();
+  }
+
+  List<MapEntry<String, bool>> get _passwordRequirements {
+    final password = _passwordController.text;
+    return [
+      MapEntry('At least 8 characters', password.length >= 8),
+      MapEntry(
+        'At least 1 uppercase letter',
+        RegExp(r'[A-Z]').hasMatch(password),
+      ),
+      MapEntry(
+        'At least 1 lowercase letter',
+        RegExp(r'[a-z]').hasMatch(password),
+      ),
+      MapEntry('At least 1 number', RegExp(r'[0-9]').hasMatch(password)),
+      MapEntry(
+        'At least 1 special character',
+        RegExp(r'[^A-Za-z0-9]').hasMatch(password),
+      ),
+    ];
+  }
+
+  String? _passwordValidationMessage(String? value) {
+    if (value == null || value.isEmpty) return 'Enter your password.';
+    final missing = _passwordRequirements
+        .where((requirement) => !requirement.value)
+        .map((requirement) => requirement.key.toLowerCase())
+        .toList();
+    return missing.isEmpty
+        ? null
+        : 'Password must include ${missing.join(', ')}.';
   }
 
   Future<void> _submit() async {
@@ -210,23 +258,97 @@ class _AuthScreenState extends State<AuthScreen> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _passwordController,
-                  obscureText: true,
-                  textInputAction: TextInputAction.done,
-                  decoration: const InputDecoration(
+                  obscureText: !_showPassword,
+                  textInputAction: _isRegistering
+                      ? TextInputAction.next
+                      : TextInputAction.done,
+                  decoration: InputDecoration(
                     labelText: 'Password',
                     prefixIcon: Icon(Icons.lock_outline),
+                    suffixIcon: IconButton(
+                      tooltip: _showPassword
+                          ? 'Hide password'
+                          : 'Show password',
+                      onPressed: () =>
+                          setState(() => _showPassword = !_showPassword),
+                      icon: Icon(
+                        _showPassword
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                      ),
+                    ),
                   ),
-                  onFieldSubmitted: (_) => _submit(),
-                  validator: (value) {
-                    if (value == null || value.isEmpty) {
-                      return 'Enter your password.';
-                    }
-                    if (_isRegistering && value.length < 8) {
-                      return 'Password must be at least 8 characters.';
-                    }
-                    return null;
+                  onChanged: (_) => setState(() {}),
+                  onFieldSubmitted: (_) {
+                    if (!_isRegistering) _submit();
                   },
+                  validator: _isRegistering
+                      ? _passwordValidationMessage
+                      : (value) => value == null || value.isEmpty
+                            ? 'Enter your password.'
+                            : null,
                 ),
+                if (_isRegistering) ...[
+                  const SizedBox(height: 8),
+                  ..._passwordRequirements.map(
+                    (requirement) => Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        children: [
+                          Icon(
+                            requirement.value
+                                ? Icons.check_circle
+                                : Icons.radio_button_unchecked,
+                            size: 18,
+                            color: requirement.value
+                                ? Theme.of(context).colorScheme.primary
+                                : Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            requirement.key,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _confirmPasswordController,
+                    obscureText: !_showConfirmPassword,
+                    textInputAction: TextInputAction.done,
+                    decoration: InputDecoration(
+                      labelText: 'Confirm Password',
+                      prefixIcon: const Icon(Icons.lock_outline),
+                      suffixIcon: IconButton(
+                        tooltip: _showConfirmPassword
+                            ? 'Hide password'
+                            : 'Show password',
+                        onPressed: () => setState(
+                          () => _showConfirmPassword = !_showConfirmPassword,
+                        ),
+                        icon: Icon(
+                          _showConfirmPassword
+                              ? Icons.visibility_off_outlined
+                              : Icons.visibility_outlined,
+                        ),
+                      ),
+                    ),
+                    onFieldSubmitted: (_) => _submit(),
+                    validator: (value) {
+                      if (value == null || value.isEmpty) {
+                        return 'Confirm your password.';
+                      }
+                      if (value != _passwordController.text) {
+                        return 'Passwords do not match.';
+                      }
+                      return null;
+                    },
+                  ),
+                ],
                 const SizedBox(height: 24),
                 ElevatedButton(
                   onPressed: _isSubmitting ? null : _submit,
