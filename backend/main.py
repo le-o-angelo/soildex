@@ -1,11 +1,34 @@
-from typing import Optional
-from fastapi import FastAPI
+import os
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import AsyncGenerator, Optional
+
+import jwt
+from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import OAuth2PasswordBearer
 import joblib
 import pandas as pd
-from pydantic import BaseModel
+from passlib.context import CryptContext
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
-app = FastAPI(title="Soil Quality Rating API")
+from db import Base, SessionLocal, engine, get_db
+from models import SoilScan, User
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+    get_jwt_secret()
+    Base.metadata.create_all(bind=engine)
+    seed_default_admin()
+    yield
+
+
+app = FastAPI(title="Soil Quality Rating API", lifespan=lifespan)
+password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
 
 @app.get("/")
@@ -107,6 +130,220 @@ class SoilInput(BaseModel):
     plant: Optional[str] = None  # Optional! Leave empty/null for general rating
 
 
+class RegisterInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=3, max_length=80)
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=8, max_length=72)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_bytes(cls, password: str) -> str:
+        if len(password.encode("utf-8")) > 72:
+            raise ValueError("Password must be at most 72 UTF-8 bytes")
+        return password
+
+
+class LoginInput(BaseModel):
+    username: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=1, max_length=72)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_bytes(cls, password: str) -> str:
+        if len(password.encode("utf-8")) > 72:
+            raise ValueError("Password must be at most 72 UTF-8 bytes")
+        return password
+
+
+def get_jwt_secret() -> str:
+    secret = os.getenv("JWT_SECRET_KEY")
+    if not secret:
+        raise RuntimeError("JWT_SECRET_KEY must be set in backend/.env")
+    if len(secret.encode("utf-8")) < 32:
+        raise RuntimeError("JWT_SECRET_KEY must contain at least 32 UTF-8 bytes")
+    return secret
+
+
+def user_response(user: User) -> dict:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "email": user.email,
+        "role": user.role,
+        "created_at": user.created_at,
+    }
+
+
+def scan_response(scan: SoilScan) -> dict:
+    return {
+        "id": scan.id,
+        "user_id": scan.user_id,
+        "ph": scan.ph,
+        "moisture": scan.moisture,
+        "ec": scan.ec,
+        "temperature": scan.temperature,
+        "plant": scan.plant,
+        "result": scan.result,
+        "created_at": scan.created_at,
+    }
+
+
+def create_access_token(user: User) -> str:
+    secret = get_jwt_secret()
+    expires_minutes = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
+    now = datetime.now(timezone.utc)
+    return jwt.encode(
+        {"sub": str(user.id), "iat": now, "exp": now + timedelta(minutes=expires_minutes)},
+        secret,
+        algorithm="HS256",
+    )
+
+
+def get_optional_current_user(
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> Optional[User]:
+    if token is None:
+        return None
+
+    unauthorized = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired authentication token",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(token, get_jwt_secret(), algorithms=["HS256"])
+        subject = payload.get("sub")
+        if not isinstance(subject, str):
+            raise unauthorized
+        user_id = int(subject)
+    except (jwt.InvalidTokenError, ValueError, RuntimeError) as exc:
+        if isinstance(exc, RuntimeError):
+            raise
+        raise unauthorized from exc
+
+    user = db.get(User, user_id)
+    if user is None:
+        raise unauthorized
+    return user
+
+
+def get_current_user(
+    user: Optional[User] = Depends(get_optional_current_user),
+) -> User:
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
+def get_admin_user(user: User = Depends(get_current_user)) -> User:
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin role required",
+        )
+    return user
+
+
+def seed_default_admin() -> None:
+    username = os.getenv("DEFAULT_ADMIN_USERNAME", "").strip().lower()
+    email = os.getenv("DEFAULT_ADMIN_EMAIL", "").strip().lower()
+    password = os.getenv("DEFAULT_ADMIN_PASSWORD")
+    if not username or not email or not password:
+        raise RuntimeError(
+            "DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_EMAIL, and "
+            "DEFAULT_ADMIN_PASSWORD must be set in backend/.env"
+        )
+    if len(password) < 8 or len(password.encode("utf-8")) > 72:
+        raise RuntimeError(
+            "DEFAULT_ADMIN_PASSWORD must be 8 or more characters and at most "
+            "72 UTF-8 bytes"
+        )
+
+    with SessionLocal() as db:
+        existing = db.scalar(
+            select(User).where(or_(User.username == username, User.email == email))
+        )
+        if existing:
+            if (
+                existing.username != username
+                or existing.email != email
+                or existing.role != "admin"
+            ):
+                raise RuntimeError(
+                    "Default admin credentials conflict with an existing user"
+                )
+            return
+
+        db.add(
+            User(
+                username=username,
+                email=email,
+                password_hash=password_context.hash(password),
+                role="admin",
+            )
+        )
+        db.commit()
+
+
+@app.post("/auth/register", status_code=status.HTTP_201_CREATED)
+def register(data: RegisterInput, db: Session = Depends(get_db)):
+    username = data.username.strip().lower()
+    email = data.email.strip().lower()
+    if not username or not email or "@" not in email:
+        raise HTTPException(
+            status_code=422, detail="A valid username and email are required"
+        )
+
+    user = User(
+        username=username,
+        email=email,
+        password_hash=password_context.hash(data.password),
+        role="farmer",
+    )
+    db.add(user)
+    try:
+        db.commit()
+        db.refresh(user)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Username or email is already registered",
+        ) from exc
+    return user_response(user)
+
+
+@app.post("/auth/login")
+def login(data: LoginInput, db: Session = Depends(get_db)):
+    identity = data.username.strip().lower()
+    user = db.scalar(
+        select(User).where(or_(User.username == identity, User.email == identity))
+    )
+    if user is None or not password_context.verify(data.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username/email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return {
+        "access_token": create_access_token(user),
+        "token_type": "bearer",
+        "user": user_response(user),
+    }
+
+
+@app.get("/auth/me")
+def get_me(user: User = Depends(get_current_user)):
+    return user_response(user)
+
+
 def predict_for_category(data: SoilInput, category: str) -> float:
     row = pd.DataFrame([{
         "soil_ph": data.ph,
@@ -160,7 +397,11 @@ def build_remediation_tip(data: SoilInput) -> str:
 
 
 @app.post("/rate-soil")
-def rate_soil(data: SoilInput):
+def rate_soil(
+    data: SoilInput,
+    db: Session = Depends(get_db),
+    user: Optional[User] = Depends(get_optional_current_user),
+):
     category_scores = {
         cat: predict_for_category(data, cat)
         for cat in ["cereal", "legume", "vegetable"]
@@ -184,7 +425,7 @@ def rate_soil(data: SoilInput):
 
         score = category_scores[category]
 
-        return {
+        result = {
             "mode": "plant_specific",
             "plant": data.plant,
             "category_used": category,
@@ -199,22 +440,103 @@ def rate_soil(data: SoilInput):
             ),
             "remediation_tip": tip,
         }
+    else:
+        # MODE 2: General soil quality (no plant chosen)
+        best_category = max(category_scores, key=category_scores.get)
+        result = {
+            "mode": "general",
+            "rating_percent": general_score,
+            "grade": general_grade,
+            "general_rating_percent": general_score,
+            "general_grade": general_grade,
+            "best_suited_for": best_category,
+            "breakdown": category_scores,
+            "status": (
+                "Optimal"
+                if general_score >= 75
+                else ("Moderate" if general_score >= 50 else "Poor")
+            ),
+            "remediation_tip": tip,
+        }
 
-    # MODE 2: General soil quality (no plant chosen)
-    best_category = max(category_scores, key=category_scores.get)
+    scan = SoilScan(
+        user_id=user.id if user else None,
+        ph=data.ph,
+        moisture=data.moisture,
+        ec=data.ec,
+        temperature=data.temperature,
+        plant=data.plant.strip() if data.plant and data.plant.strip() else None,
+        result=result,
+    )
+    db.add(scan)
+    db.commit()
+    db.refresh(scan)
+    return {**result, "scan_id": scan.id}
 
+
+@app.get("/scans")
+def get_scans(
+    scope: str = Query(default="mine", pattern="^(mine|all)$"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if scope == "all" and user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin role required")
+    statement = select(SoilScan).order_by(
+        SoilScan.created_at.desc(), SoilScan.id.desc()
+    )
+    if scope != "all":
+        statement = statement.where(SoilScan.user_id == user.id)
+    return [scan_response(scan) for scan in db.scalars(statement).all()]
+
+
+@app.delete("/scans/{scan_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_scan(
+    scan_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    scan = db.get(SoilScan, scan_id)
+    if scan is None or (user.role != "admin" and scan.user_id != user.id):
+        raise HTTPException(status_code=404, detail="Scan not found")
+    db.delete(scan)
+    db.commit()
+
+
+@app.get("/admin/overview")
+def admin_overview(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_admin_user),
+):
     return {
-        "mode": "general",
-        "rating_percent": general_score,
-        "grade": general_grade,
-        "general_rating_percent": general_score,
-        "general_grade": general_grade,
-        "best_suited_for": best_category,
-        "breakdown": category_scores,
-        "status": (
-            "Optimal"
-            if general_score >= 75
-            else ("Moderate" if general_score >= 50 else "Poor")
-        ),
-        "remediation_tip": tip,
+        "total_users": db.scalar(select(func.count(User.id))) or 0,
+        "total_scans": db.scalar(select(func.count(SoilScan.id))) or 0,
+        "users_by_role": {
+            role: count
+            for role, count in db.execute(
+                select(User.role, func.count(User.id)).group_by(User.role)
+            ).all()
+        },
     }
+
+
+@app.get("/admin/users")
+def admin_users(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_admin_user),
+):
+    users = db.scalars(
+        select(User).order_by(User.created_at.desc(), User.id.desc())
+    ).all()
+    return [user_response(user) for user in users]
+
+
+@app.get("/admin/scans")
+def admin_scans(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_admin_user),
+):
+    scans = db.scalars(
+        select(SoilScan).order_by(SoilScan.created_at.desc(), SoilScan.id.desc())
+    ).all()
+    return [scan_response(scan) for scan in scans]
