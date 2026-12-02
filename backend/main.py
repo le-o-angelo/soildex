@@ -1,12 +1,12 @@
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import AsyncGenerator, Optional
+from typing import AsyncGenerator, Literal, Optional
 
 import jwt
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import joblib
 import pandas as pd
 from passlib.context import CryptContext
@@ -28,7 +28,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
 
 app = FastAPI(title="Soil Quality Rating API", lifespan=lifespan)
 password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 @app.get("/")
@@ -145,6 +145,12 @@ class RegisterInput(BaseModel):
         return password
 
 
+class UpdateUserRoleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "expert", "admin"]
+
+
 class LoginInput(BaseModel):
     username: str = Field(min_length=1, max_length=255)
     password: str = Field(min_length=1, max_length=72)
@@ -202,12 +208,13 @@ def create_access_token(user: User) -> str:
 
 
 def get_optional_current_user(
-    token: Optional[str] = Depends(oauth2_scheme),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> Optional[User]:
-    if token is None:
+    if credentials is None:
         return None
 
+    token = credentials.credentials
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or expired authentication token",
@@ -305,7 +312,7 @@ def register(data: RegisterInput, db: Session = Depends(get_db)):
         username=username,
         email=email,
         password_hash=password_context.hash(data.password),
-        role="farmer",
+        role="user",
     )
     db.add(user)
     try:
@@ -529,6 +536,32 @@ def admin_users(
         select(User).order_by(User.created_at.desc(), User.id.desc())
     ).all()
     return [user_response(user) for user in users]
+
+
+@app.patch(
+    "/admin/users/{user_id}/role",
+    summary="Update a user's role",
+    description=(
+        "Admin-only. Assign one of `user`, `expert`, or `admin` to the specified "
+        "user. Self-registration cannot assign elevated roles."
+    ),
+)
+def update_user_role(
+    user_id: int,
+    data: UpdateUserRoleInput,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_admin_user),
+):
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
+        )
+
+    user.role = data.role
+    db.commit()
+    db.refresh(user)
+    return user_response(user)
 
 
 @app.get("/admin/scans")
