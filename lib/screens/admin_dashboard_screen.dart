@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../models/mock_data.dart' show SoilScan;
 import '../models/soil_models.dart';
 import '../services/api_service.dart';
 import '../theme/soil_theme.dart';
@@ -325,7 +326,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     Navigator.push(
                       context,
                       MaterialPageRoute<void>(
-                        builder: (context) => ReportScreen(scan: scan),
+                        builder: (context) => ReportScreen(
+                          scan: SoilScan(
+                            cropName: scan.cropName,
+                            scannedAt: scan.createdAt,
+                            ph: scan.ph,
+                            ec: scan.ec,
+                            moisture: scan.moisture,
+                            temperature: scan.temperature,
+                            visualSoilClass: scan.visualSoilClass,
+                            generalGrade: scan.generalGrade,
+                            cropRelativeGrade: scan.cropRelativeGrade,
+                            remediationTip: scan.remediationTip,
+                          ),
+                        ),
                       ),
                     );
                   },

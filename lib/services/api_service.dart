@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/api_config.dart';
+import '../models/soil_sample_reading.dart';
 import '../models/soil_models.dart';
 
 class ApiException implements Exception {
@@ -111,27 +112,18 @@ class ApiService {
     return user;
   }
 
-  Future<SoilScanRecord> rateSoil({
-    required String cropLabel,
+  Future<Map<String, dynamic>> rateSoil({
+    required SoilSampleReading reading,
     required String plantKey,
-    required double ph,
-    required double ec,
-    required double moisture,
-    required double temperature,
-    required String visualSoilClass,
+    bool submitForReview = false,
   }) async {
     final response = await _send(
       () => http.post(
         Uri.parse('${ApiConfig.baseUrl}/rate-soil'),
         headers: _headers(),
         body: jsonEncode({
-          'ph': ph,
-          'ec': ec,
-          'moisture': moisture,
-          'temperature': temperature,
+          ...reading.toApiPayload(submitForReview: submitForReview),
           'plant': plantKey,
-          'crop_name': cropLabel,
-          'visual_soil_class': visualSoilClass,
         }),
       ),
     );
@@ -139,7 +131,7 @@ class ApiService {
     if (data['error'] != null) {
       throw ApiException(data['error'].toString());
     }
-    return SoilScanRecord.fromJson(data);
+    return data;
   }
 
   Future<List<SoilScanRecord>> fetchScans() async {

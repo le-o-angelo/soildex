@@ -1,11 +1,11 @@
-import 'dart:convert';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 
-import '../config/api_config.dart';
 import '../models/mock_data.dart';
 import '../services/api_service.dart';
+import '../services/ble_soil_probe_source.dart';
+import '../services/manual_soil_probe_source.dart';
 import 'report_screen.dart';
 
 /// Form that pretends to read a soil probe and a soil photo.
@@ -23,14 +23,14 @@ class _ScanScreenState extends State<ScanScreen> {
   final TextEditingController _ecController = TextEditingController();
   final TextEditingController _moistureController = TextEditingController();
   final TextEditingController _temperatureController = TextEditingController();
+  final ManualSoilProbeSource _manualProbeSource = ManualSoilProbeSource();
 
   // Null until the user picks a crop from the dropdown.
   String? _crop;
 
   bool _isSubmitting = false;
 
-  // These switches stand in for a real Bluetooth probe and camera.
-  bool _probeConnected = false;
+  // The camera is still simulated; all readings currently come from manual entry.
   bool _photoCaptured = false;
 
   @override
@@ -39,6 +39,7 @@ class _ScanScreenState extends State<ScanScreen> {
     _ecController.dispose();
     _moistureController.dispose();
     _temperatureController.dispose();
+    unawaited(_manualProbeSource.dispose());
     super.dispose();
   }
 
@@ -49,64 +50,27 @@ class _ScanScreenState extends State<ScanScreen> {
     if (!(_formKey.currentState?.validate() ?? false)) {
       return;
     }
-    if (!_probeConnected) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Turn on BLE Probe Connected before running a scan.'),
-        ),
-      );
-      return;
-    }
-
     final crop = _crop;
     if (crop == null) {
       return;
     }
 
-    final ph = double.parse(_phController.text.trim());
-    final ec = double.parse(_ecController.text.trim());
-    final moisture = double.parse(_moistureController.text.trim());
-    final temperature = double.parse(_temperatureController.text.trim());
+    final reading = _manualProbeSource.submitReading(
+      ph: double.parse(_phController.text.trim()),
+      ec: double.parse(_ecController.text.trim()),
+      moisture: double.parse(_moistureController.text.trim()),
+      temperature: double.parse(_temperatureController.text.trim()),
+    );
 
     setState(() => _isSubmitting = true);
 
     try {
-      final response = await http
-          .post(
-            Uri.parse('${ApiConfig.baseUrl}/rate-soil'),
-            headers: ApiService.instance.authenticatedHeaders,
-            body: jsonEncode({
-              'ph': ph,
-              'ec': ec,
-              'moisture': moisture,
-              'temperature': temperature,
-              'plant': crop.toLowerCase(),
-            }),
-          )
-          .timeout(const Duration(seconds: 10));
+      final data = await ApiService.instance.rateSoil(
+        reading: reading,
+        plantKey: crop.toLowerCase(),
+      );
 
       if (!mounted) {
-        return;
-      }
-
-      if (response.statusCode != 200) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('API error (${response.statusCode}): ${response.body}'),
-          ),
-        );
-        return;
-      }
-
-      final Map<String, dynamic> data =
-          jsonDecode(response.body) as Map<String, dynamic>;
-
-      if (data['error'] != null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(data['error'].toString()),
-          ),
-        );
         return;
       }
 
@@ -128,18 +92,18 @@ class _ScanScreenState extends State<ScanScreen> {
           : grade;
 
       final String textureDisplay = _photoCaptured
-          ? (moisture >= 50
+          ? (reading.moisture >= 50
               ? 'Moist fine-textured / loam-like (simulated)'
               : 'Drier coarse-textured / sandy-loam (simulated)')
           : 'Not captured';
 
       final scan = SoilScan(
         cropName: crop,
-        scannedAt: DateTime.now(),
-        ph: ph,
-        ec: ec,
-        moisture: moisture,
-        temperature: temperature,
+        scannedAt: reading.capturedAt,
+        ph: reading.ph,
+        ec: reading.ec,
+        moisture: reading.moisture,
+        temperature: reading.temperature,
         generalGrade: generalGradeDisplay,
         cropRelativeGrade: cropGradeDisplay,
         visualSoilClass: textureDisplay,
@@ -161,7 +125,7 @@ class _ScanScreenState extends State<ScanScreen> {
       }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Could not reach backend at ${ApiConfig.baseUrl} ($e)'),
+          content: Text('Could not submit scan: $e'),
         ),
       );
     } finally {
@@ -277,15 +241,11 @@ class _ScanScreenState extends State<ScanScreen> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                // SwitchListTile is a label plus an on/off switch.
-                SwitchListTile(
+                ListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('BLE Probe Connected'),
-                  subtitle: const Text('Simulated. No Bluetooth radio is used.'),
-                  value: _probeConnected,
-                  onChanged: (value) {
-                    setState(() => _probeConnected = value);
-                  },
+                  leading: const Icon(Icons.bluetooth_disabled_outlined),
+                  title: const Text('Manual entry active'),
+                  subtitle: const Text(BleSoilProbeSource.unavailableMessage),
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
