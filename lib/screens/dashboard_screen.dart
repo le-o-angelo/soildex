@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../models/mock_data.dart';
-import 'login_screen.dart';
+import '../services/api_service.dart';
+import 'auth_screen.dart';
 import 'report_screen.dart';
 import 'scan_screen.dart';
 
@@ -9,18 +10,21 @@ import 'scan_screen.dart';
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({super.key});
 
-  void _logOut(BuildContext context) {
+  Future<void> _logOut(BuildContext context) async {
+    await ApiService.instance.clearSession();
+    if (!context.mounted) {
+      return;
+    }
     Navigator.pushAndRemoveUntil(
       context,
-      MaterialPageRoute<void>(
-        builder: (context) => const LoginScreen(),
-      ),
+      MaterialPageRoute<void>(builder: (context) => const AuthScreen()),
       (route) => false,
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final user = ApiService.instance.currentUser;
     final latestGrade = sampleScans.isEmpty
         ? 'None'
         : sampleScans.first.generalGrade;
@@ -43,11 +47,11 @@ class DashboardScreen extends StatelessWidget {
             padding: const EdgeInsets.all(24),
             children: [
               Text(
-                'Hello, ${currentUser.name}',
+                'Hello, ${user?.username ?? currentUser.name}',
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
               const SizedBox(height: 4),
-              Text('${currentUser.role} in Cabadbaran City'),
+              Text('${user?.roleLabel ?? currentUser.role} in Cabadbaran City'),
               const SizedBox(height: 24),
               Row(
                 children: [

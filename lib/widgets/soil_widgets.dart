@@ -1,0 +1,174 @@
+import 'package:flutter/material.dart';
+
+import '../models/soil_models.dart';
+import '../screens/auth_screen.dart';
+import '../services/api_service.dart';
+import '../theme/soil_theme.dart';
+
+void showSoilMessage(BuildContext context, String message) {
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+}
+
+void showSoilError(BuildContext context, Object error) {
+  final message = error is ApiException
+      ? error.message
+      : 'Something went wrong. $error';
+  showSoilMessage(context, message);
+}
+
+Future<void> logOut(BuildContext context) async {
+  await ApiService.instance.clearSession();
+  if (!context.mounted) {
+    return;
+  }
+  Navigator.pushAndRemoveUntil(
+    context,
+    MaterialPageRoute<void>(builder: (context) => const AuthScreen()),
+    (route) => false,
+  );
+}
+
+class LogoutButton extends StatelessWidget {
+  const LogoutButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return TextButton(
+      onPressed: () => logOut(context),
+      style: TextButton.styleFrom(foregroundColor: Colors.white),
+      child: const Text('Log Out'),
+    );
+  }
+}
+
+class GradeBadge extends StatelessWidget {
+  const GradeBadge({super.key, required this.grade, this.percent});
+
+  final String grade;
+  final double? percent;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = gradeColor(grade);
+    final percentText = percent == null ? '' : '  ${formatPercent(percent!)}%';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Text(
+        '$grade$percentText',
+        style: TextStyle(color: color, fontWeight: FontWeight.w700),
+      ),
+    );
+  }
+}
+
+class RoleBadge extends StatelessWidget {
+  const RoleBadge({super.key, required this.role});
+
+  final String role;
+
+  @override
+  Widget build(BuildContext context) {
+    final isAdmin = role == 'admin';
+    final color = isAdmin ? soilForest : soilSage;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: isAdmin ? soilMint : color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.4)),
+      ),
+      child: Text(
+        isAdmin ? 'Admin' : 'Farmer',
+        style: TextStyle(color: color, fontWeight: FontWeight.w700),
+      ),
+    );
+  }
+}
+
+class StatCard extends StatelessWidget {
+  const StatCard({
+    super.key,
+    required this.label,
+    required this.value,
+    this.icon = Icons.spa_outlined,
+  });
+
+  final String label;
+  final String value;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, color: soilSage),
+            const SizedBox(height: 12),
+            Text(label, style: Theme.of(context).textTheme.bodyMedium),
+            const SizedBox(height: 4),
+            Text(
+              value,
+              style: Theme.of(context).textTheme.headlineSmall
+                  ?.copyWith(color: soilForest, fontWeight: FontWeight.w700),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class KpiWrap extends StatelessWidget {
+  const KpiWrap({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final columns = width >= 980
+            ? 4
+            : width >= 640
+            ? 2
+            : 1;
+        const gap = 12.0;
+        final itemWidth = (width - (columns - 1) * gap) / columns;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (final child in children)
+              SizedBox(width: itemWidth, child: child),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class SoilPageBody extends StatelessWidget {
+  const SoilPageBody({super.key, required this.child, this.maxWidth = 960});
+
+  final Widget child;
+  final double maxWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: child,
+      ),
+    );
+  }
+}

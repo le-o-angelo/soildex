@@ -1,0 +1,231 @@
+// Records returned by the SoilDex API.
+
+class CropChoice {
+  const CropChoice(this.label, this.plantKey);
+
+  /// Name shown in the app and saved on the scan.
+  final String label;
+
+  /// Key the soil model already understands (see CROP_TO_CATEGORY).
+  final String plantKey;
+}
+
+/// Local crops whose names match the backend crop map.
+const List<CropChoice> targetCrops = <CropChoice>[
+  CropChoice('Paddy Rice', 'palay'),
+  CropChoice('Mais', 'mais'),
+  CropChoice('Cacao', 'cacao'),
+  CropChoice('Munggo', 'munggo'),
+  CropChoice('Kamatis', 'kamatis'),
+  CropChoice('Talong', 'talong'),
+  CropChoice('Kamote', 'kamote'),
+];
+
+class UserProfile {
+  const UserProfile({
+    required this.id,
+    required this.username,
+    required this.email,
+    required this.role,
+    this.createdAt,
+  });
+
+  final int id;
+  final String username;
+  final String email;
+  final String role;
+  final DateTime? createdAt;
+
+  String get fullName => username;
+
+  bool get isAdmin => role == 'admin';
+
+  String get roleLabel => isAdmin ? 'Admin' : 'Farmer';
+
+  factory UserProfile.fromJson(Map<String, dynamic> json) {
+    return UserProfile(
+      id: _asInt(json['id']),
+      username: (json['username'] ?? json['full_name'] ?? '').toString(),
+      email: (json['email'] ?? '').toString(),
+      role: (json['role'] ?? 'farmer').toString(),
+      createdAt: _asDate(json['created_at']),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'username': username,
+      'email': email,
+      'role': role,
+      'created_at': createdAt?.toIso8601String(),
+    };
+  }
+}
+
+class SoilScanRecord {
+  const SoilScanRecord({
+    required this.id,
+    required this.userId,
+    required this.cropName,
+    required this.ph,
+    required this.ec,
+    required this.moisture,
+    required this.temperature,
+    required this.visualSoilClass,
+    required this.generalGrade,
+    required this.generalRatingPercent,
+    required this.cropRelativeGrade,
+    required this.cropRelativePercent,
+    required this.remediationTip,
+    required this.createdAt,
+    this.ownerName,
+    this.ownerEmail,
+    this.status,
+  });
+
+  final int id;
+  final int userId;
+  final String cropName;
+  final double ph;
+  final double ec;
+  final double moisture;
+  final double temperature;
+  final String visualSoilClass;
+  final String generalGrade;
+  final double generalRatingPercent;
+  final String cropRelativeGrade;
+  final double cropRelativePercent;
+  final String remediationTip;
+  final DateTime createdAt;
+  final String? ownerName;
+  final String? ownerEmail;
+  final String? status;
+
+  factory SoilScanRecord.fromJson(Map<String, dynamic> json) {
+    return SoilScanRecord(
+      id: _asInt(json['id']),
+      userId: _asInt(json['user_id']),
+      cropName: (json['crop_name'] ?? '').toString(),
+      ph: _asDouble(json['ph']),
+      ec: _asDouble(json['ec']),
+      moisture: _asDouble(json['moisture']),
+      temperature: _asDouble(json['temperature']),
+      visualSoilClass: (json['visual_soil_class'] ?? 'Not captured').toString(),
+      generalGrade: (json['general_grade'] ?? '').toString(),
+      generalRatingPercent: _asDouble(json['general_rating_percent']),
+      cropRelativeGrade: (json['crop_relative_grade'] ?? '').toString(),
+      cropRelativePercent: _asDouble(json['crop_relative_percent']),
+      remediationTip: (json['remediation_tip'] ?? '').toString(),
+      createdAt: _asDate(json['created_at']) ?? DateTime.now(),
+      ownerName: json['owner_name']?.toString(),
+      ownerEmail: json['owner_email']?.toString(),
+      status: json['status']?.toString(),
+    );
+  }
+}
+
+class CropCount {
+  const CropCount({required this.cropName, required this.count});
+
+  final String cropName;
+  final int count;
+
+  factory CropCount.fromJson(Map<String, dynamic> json) {
+    return CropCount(
+      cropName: (json['crop_name'] ?? '').toString(),
+      count: _asInt(json['count']),
+    );
+  }
+}
+
+class AdminOverview {
+  const AdminOverview({
+    required this.totalUsers,
+    required this.totalFarmers,
+    required this.totalScans,
+    required this.averageCropRating,
+    required this.mostScannedCrops,
+    required this.users,
+    required this.recentScans,
+  });
+
+  final int totalUsers;
+  final int totalFarmers;
+  final int totalScans;
+  final double averageCropRating;
+  final List<CropCount> mostScannedCrops;
+  final List<UserProfile> users;
+  final List<SoilScanRecord> recentScans;
+
+  String get topCrop =>
+      mostScannedCrops.isEmpty ? '—' : mostScannedCrops.first.cropName;
+
+  factory AdminOverview.fromJson(Map<String, dynamic> json) {
+    final crops = (json['most_scanned_crops'] as List<dynamic>? ?? [])
+        .map((item) => CropCount.fromJson(item as Map<String, dynamic>))
+        .toList();
+    final users = (json['users'] as List<dynamic>? ?? [])
+        .map((item) => UserProfile.fromJson(item as Map<String, dynamic>))
+        .toList();
+    final scans = (json['recent_scans'] as List<dynamic>? ?? [])
+        .map((item) => SoilScanRecord.fromJson(item as Map<String, dynamic>))
+        .toList();
+    return AdminOverview(
+      totalUsers: _asInt(json['total_users']),
+      totalFarmers: _asInt(json['total_farmers']),
+      totalScans: _asInt(json['total_scans']),
+      averageCropRating: _asDouble(json['average_crop_rating']),
+      mostScannedCrops: crops,
+      users: users,
+      recentScans: scans,
+    );
+  }
+}
+
+int _asInt(Object? value) {
+  if (value is int) {
+    return value;
+  }
+  if (value is num) {
+    return value.toInt();
+  }
+  return int.tryParse(value?.toString() ?? '') ?? 0;
+}
+
+double _asDouble(Object? value) {
+  if (value is num) {
+    return value.toDouble();
+  }
+  return double.tryParse(value?.toString() ?? '') ?? 0;
+}
+
+DateTime? _asDate(Object? value) {
+  if (value == null) {
+    return null;
+  }
+  return DateTime.tryParse(value.toString());
+}
+
+String formatScanDate(DateTime date) {
+  const months = <String>[
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  final local = date.toLocal();
+  return '${local.day} ${months[local.month - 1]} ${local.year}';
+}
+
+String formatPercent(double value) {
+  return value % 1 == 0 ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
+}

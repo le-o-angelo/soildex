@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
+import '../config/api_config.dart';
 import '../models/mock_data.dart';
+import '../services/api_service.dart';
 import 'report_screen.dart';
 
 /// Form that pretends to read a soil probe and a soil photo.
@@ -71,8 +73,8 @@ class _ScanScreenState extends State<ScanScreen> {
     try {
       final response = await http
           .post(
-            Uri.parse('http://127.0.0.1:8000/rate-soil'),
-            headers: {'Content-Type': 'application/json'},
+            Uri.parse('${ApiConfig.baseUrl}/rate-soil'),
+            headers: ApiService.instance.authenticatedHeaders,
             body: jsonEncode({
               'ph': ph,
               'ec': ec,
@@ -159,7 +161,7 @@ class _ScanScreenState extends State<ScanScreen> {
       }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Could not reach backend at 127.0.0.1:8000 ($e)'),
+          content: Text('Could not reach backend at ${ApiConfig.baseUrl} ($e)'),
         ),
       );
     } finally {

@@ -1,0 +1,301 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../config/api_config.dart';
+import '../models/soil_models.dart';
+
+class ApiException implements Exception {
+  const ApiException(this.message, {this.statusCode});
+
+  final String message;
+  final int? statusCode;
+
+  @override
+  String toString() => message;
+}
+
+/// Talks to the FastAPI server and remembers the JWT on this device.
+class ApiService {
+  ApiService._();
+
+  static final ApiService instance = ApiService._();
+
+  static const _tokenKey = 'soildex_token';
+  static const _userKey = 'soildex_user';
+
+  String? _token;
+  UserProfile? _user;
+  final SharedPreferencesAsync _prefs = SharedPreferencesAsync();
+
+  UserProfile? get currentUser => _user;
+  Map<String, String> get authenticatedHeaders => _headers();
+
+  /// Reads the saved token. Confirms it with /auth/me when the server answers.
+  Future<UserProfile?> restoreSession() async {
+    final savedToken = await _prefs.getString(_tokenKey);
+    final savedUser = await _prefs.getString(_userKey);
+    if (savedToken == null || savedToken.isEmpty) {
+      return null;
+    }
+    _token = savedToken;
+    if (savedUser != null) {
+      try {
+        _user = UserProfile.fromJson(
+          jsonDecode(savedUser) as Map<String, dynamic>,
+        );
+      } on FormatException {
+        _user = null;
+      }
+    }
+    try {
+      final user = await fetchMe();
+      await _rememberUser(user);
+      return user;
+    } on ApiException catch (error) {
+      if (error.statusCode == 401) {
+        await clearSession();
+        return null;
+      }
+      return _user;
+    }
+  }
+
+  Future<UserProfile> register({
+    required String username,
+    required String email,
+    required String password,
+  }) async {
+    await _send(
+      () => http.post(
+        Uri.parse('${ApiConfig.baseUrl}/auth/register'),
+        headers: _headers(auth: false),
+        body: jsonEncode({
+          'username': username,
+          'email': email,
+          'password': password,
+        }),
+      ),
+      endSessionOn401: false,
+    );
+    return login(username: username, password: password);
+  }
+
+  Future<UserProfile> login({
+    required String username,
+    required String password,
+  }) async {
+    final response = await _send(
+      () => http.post(
+        Uri.parse('${ApiConfig.baseUrl}/auth/login'),
+        headers: _headers(auth: false),
+        body: jsonEncode({'username': username, 'password': password}),
+      ),
+      endSessionOn401: false,
+    );
+    await _storeAuth(_decodeMap(response));
+    return fetchMe();
+  }
+
+  Future<UserProfile> fetchMe() async {
+    final response = await _send(
+      () => http.get(
+        Uri.parse('${ApiConfig.baseUrl}/auth/me'),
+        headers: _headers(),
+      ),
+    );
+    final user = UserProfile.fromJson(_decodeMap(response));
+    await _rememberUser(user);
+    return user;
+  }
+
+  Future<SoilScanRecord> rateSoil({
+    required String cropLabel,
+    required String plantKey,
+    required double ph,
+    required double ec,
+    required double moisture,
+    required double temperature,
+    required String visualSoilClass,
+  }) async {
+    final response = await _send(
+      () => http.post(
+        Uri.parse('${ApiConfig.baseUrl}/rate-soil'),
+        headers: _headers(),
+        body: jsonEncode({
+          'ph': ph,
+          'ec': ec,
+          'moisture': moisture,
+          'temperature': temperature,
+          'plant': plantKey,
+          'crop_name': cropLabel,
+          'visual_soil_class': visualSoilClass,
+        }),
+      ),
+    );
+    final data = _decodeMap(response);
+    if (data['error'] != null) {
+      throw ApiException(data['error'].toString());
+    }
+    return SoilScanRecord.fromJson(data);
+  }
+
+  Future<List<SoilScanRecord>> fetchScans() async {
+    final response = await _send(
+      () => http.get(
+        Uri.parse('${ApiConfig.baseUrl}/scans'),
+        headers: _headers(),
+      ),
+    );
+    final body = _decodeBody(response);
+    if (body is! List) {
+      throw const ApiException('Unexpected scan list from the server.');
+    }
+    return body
+        .map((item) => SoilScanRecord.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<AdminOverview> fetchOverview() async {
+    final response = await _send(
+      () => http.get(
+        Uri.parse('${ApiConfig.baseUrl}/admin/overview'),
+        headers: _headers(),
+      ),
+    );
+    return AdminOverview.fromJson(_decodeMap(response));
+  }
+
+  Future<void> deleteScan(int scanId) async {
+    await _send(
+      () => http.delete(
+        Uri.parse('${ApiConfig.baseUrl}/scans/$scanId'),
+        headers: _headers(),
+      ),
+    );
+  }
+
+  Future<UserProfile> updateRole({
+    required int userId,
+    required String role,
+  }) async {
+    final response = await _send(
+      () => http.patch(
+        Uri.parse('${ApiConfig.baseUrl}/admin/users/$userId/role'),
+        headers: _headers(),
+        body: jsonEncode({'role': role}),
+      ),
+    );
+    final user = UserProfile.fromJson(_decodeMap(response));
+    if (_user?.id == user.id) {
+      await _rememberUser(user);
+    }
+    return user;
+  }
+
+  Future<void> clearSession() async {
+    _token = null;
+    _user = null;
+    await _prefs.remove(_tokenKey);
+    await _prefs.remove(_userKey);
+  }
+
+  Future<UserProfile> _storeAuth(Map<String, dynamic> json) async {
+    final token = json['access_token']?.toString();
+    final userJson = json['user'];
+    if (token == null || token.isEmpty || userJson is! Map<String, dynamic>) {
+      throw const ApiException('The server did not return a sign-in session.');
+    }
+    _token = token;
+    final user = UserProfile.fromJson(userJson);
+    await _prefs.setString(_tokenKey, token);
+    _user = user;
+    return user;
+  }
+
+  Future<void> _rememberUser(UserProfile user) async {
+    _user = user;
+    await _prefs.setString(_userKey, jsonEncode(user.toJson()));
+  }
+
+  Map<String, String> _headers({bool auth = true}) {
+    return {
+      'Content-Type': 'application/json',
+      if (auth && _token != null) 'Authorization': 'Bearer $_token',
+    };
+  }
+
+  Future<http.Response> _send(
+    Future<http.Response> Function() request, {
+    bool endSessionOn401 = true,
+  }) async {
+    final http.Response response;
+    try {
+      response = await request().timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      throw const ApiException('The SoilDex server took too long to respond.');
+    } on http.ClientException {
+      throw ApiException(
+        'Cannot reach the SoilDex server at ${ApiConfig.baseUrl}. Start it from the backend folder.',
+      );
+    }
+    if (response.statusCode == 401 && endSessionOn401) {
+      await clearSession();
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw ApiException(
+        _errorMessage(response),
+        statusCode: response.statusCode,
+      );
+    }
+    return response;
+  }
+
+  Map<String, dynamic> _decodeMap(http.Response response) {
+    final body = _decodeBody(response);
+    if (body is Map<String, dynamic>) {
+      return body;
+    }
+    throw const ApiException('Unexpected response from the server.');
+  }
+
+  Object? _decodeBody(http.Response response) {
+    if (response.body.isEmpty) {
+      return null;
+    }
+    try {
+      return jsonDecode(response.body);
+    } on FormatException {
+      throw const ApiException(
+        'The server returned something that was not JSON.',
+      );
+    }
+  }
+
+  String _errorMessage(http.Response response) {
+    try {
+      final body = jsonDecode(response.body);
+      if (body is Map && body['detail'] != null) {
+        final detail = body['detail'];
+        if (detail is String && detail.isNotEmpty) {
+          return detail;
+        }
+        if (detail is List && detail.isNotEmpty) {
+          final first = detail.first;
+          if (first is Map && first['msg'] != null) {
+            return first['msg'].toString();
+          }
+          return first.toString();
+        }
+      }
+      if (body is Map && body['error'] != null) {
+        return body['error'].toString();
+      }
+    } on FormatException {
+      // Fall through to the generic message.
+    }
+    return 'Request failed (${response.statusCode}).';
+  }
+}
