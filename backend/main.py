@@ -7,6 +7,7 @@ import jwt
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from geoalchemy2.elements import WKTElement
 import joblib
 import pandas as pd
 from passlib.context import CryptContext
@@ -128,6 +129,9 @@ class SoilInput(BaseModel):
     ec: float
     temperature: float
     plant: Optional[str] = None  # Optional! Leave empty/null for general rating
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
+    submit_for_review: bool = False
 
 
 class RegisterInput(BaseModel):
@@ -149,6 +153,13 @@ class UpdateUserRoleInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role: Literal["user", "expert", "admin"]
+
+
+class ReviewScanInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["approved", "rejected"]
+    review_notes: Optional[str] = Field(default=None, max_length=4000)
 
 
 class LoginInput(BaseModel):
@@ -191,6 +202,12 @@ def scan_response(scan: SoilScan) -> dict:
         "ec": scan.ec,
         "temperature": scan.temperature,
         "plant": scan.plant,
+        "latitude": scan.latitude,
+        "longitude": scan.longitude,
+        "submission_status": scan.submission_status,
+        "reviewed_by": scan.reviewed_by,
+        "reviewed_at": scan.reviewed_at,
+        "review_notes": scan.review_notes,
         "result": scan.result,
         "created_at": scan.created_at,
     }
@@ -254,6 +271,15 @@ def get_admin_user(user: User = Depends(get_current_user)) -> User:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin role required",
+        )
+    return user
+
+
+def get_expert_user(user: User = Depends(get_current_user)) -> User:
+    if user.role not in {"expert", "admin"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Expert or admin role required",
         )
     return user
 
@@ -409,6 +435,14 @@ def rate_soil(
     db: Session = Depends(get_db),
     user: Optional[User] = Depends(get_optional_current_user),
 ):
+    if data.submit_for_review and (
+        data.latitude is None or data.longitude is None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Latitude and longitude are required to submit for review",
+        )
+
     category_scores = {
         cat: predict_for_category(data, cat)
         for cat in ["cereal", "legume", "vegetable"]
@@ -473,6 +507,16 @@ def rate_soil(
         ec=data.ec,
         temperature=data.temperature,
         plant=data.plant.strip() if data.plant and data.plant.strip() else None,
+        latitude=data.latitude,
+        longitude=data.longitude,
+        location=(
+            WKTElement(f"POINT({data.longitude} {data.latitude})", srid=4326)
+            if data.latitude is not None and data.longitude is not None
+            else None
+        ),
+        submission_status=(
+            "pending_review" if data.submit_for_review else "personal_only"
+        ),
         result=result,
     )
     db.add(scan)
@@ -573,3 +617,79 @@ def admin_scans(
         select(SoilScan).order_by(SoilScan.created_at.desc(), SoilScan.id.desc())
     ).all()
     return [scan_response(scan) for scan in scans]
+
+
+@app.get("/expert/scans/pending")
+def pending_expert_scans(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_expert_user),
+):
+    scans = db.scalars(
+        select(SoilScan)
+        .where(SoilScan.submission_status == "pending_review")
+        .order_by(SoilScan.created_at.asc(), SoilScan.id.asc())
+    ).all()
+    return [scan_response(scan) for scan in scans]
+
+
+@app.patch("/expert/scans/{scan_id}/review")
+def review_expert_scan(
+    scan_id: int,
+    data: ReviewScanInput,
+    db: Session = Depends(get_db),
+    reviewer: User = Depends(get_expert_user),
+):
+    scan = db.get(SoilScan, scan_id)
+    if scan is None:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    if scan.submission_status != "pending_review":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only pending scans can be reviewed",
+        )
+
+    scan.submission_status = data.status
+    scan.review_notes = data.review_notes
+    scan.reviewed_by = reviewer.id
+    scan.reviewed_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(scan)
+    return scan_response(scan)
+
+
+@app.get("/heatmap/cabadbaran")
+def cabadbaran_heatmap(
+    radius_km: float = Query(default=25, gt=0, le=100),
+    db: Session = Depends(get_db),
+):
+    cabadbaran = WKTElement("POINT(125.5347 9.1228)", srid=4326)
+    scans = db.scalars(
+        select(SoilScan)
+        .where(
+            SoilScan.submission_status == "approved",
+            SoilScan.latitude.is_not(None),
+            SoilScan.longitude.is_not(None),
+            func.ST_DWithin(SoilScan.location, cabadbaran, radius_km * 1000),
+        )
+        .order_by(SoilScan.created_at.desc(), SoilScan.id.desc())
+    ).all()
+    return [
+        {
+            "id": scan.id,
+            "latitude": scan.latitude,
+            "longitude": scan.longitude,
+            "grade": scan.result.get("grade"),
+            "score": scan.result.get(
+                "score", scan.result.get("rating_percent", scan.result.get("rating"))
+            ),
+            "rating": scan.result.get(
+                "rating", scan.result.get("rating_percent", scan.result.get("score"))
+            ),
+            "ph": scan.ph,
+            "ec": scan.ec,
+            "moisture": scan.moisture,
+            "temperature": scan.temperature,
+            "reviewed_at": scan.reviewed_at,
+        }
+        for scan in scans
+    ]
