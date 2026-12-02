@@ -74,6 +74,11 @@ class RoleBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isAdmin = role == 'admin';
+    final label = switch (role) {
+      'admin' => 'Admin',
+      'expert' => 'Expert',
+      _ => 'Farmer',
+    };
     final color = isAdmin ? soilForest : soilSage;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -83,7 +88,7 @@ class RoleBadge extends StatelessWidget {
         border: Border.all(color: color.withValues(alpha: 0.4)),
       ),
       child: Text(
-        isAdmin ? 'Admin' : 'Farmer',
+        label,
         style: TextStyle(color: color, fontWeight: FontWeight.w700),
       ),
     );

@@ -40,7 +40,11 @@ class UserProfile {
 
   bool get isAdmin => role == 'admin';
 
-  String get roleLabel => isAdmin ? 'Admin' : 'Farmer';
+  String get roleLabel => switch (role) {
+    'admin' => 'Admin',
+    'expert' => 'Expert',
+    _ => 'Farmer',
+  };
 
   factory UserProfile.fromJson(Map<String, dynamic> json) {
     return UserProfile(
@@ -103,24 +107,81 @@ class SoilScanRecord {
   final String? status;
 
   factory SoilScanRecord.fromJson(Map<String, dynamic> json) {
+    final result = json['result'] is Map<String, dynamic>
+        ? json['result'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final generalGrade =
+        json['general_grade'] ?? result['general_grade'] ?? result['grade'];
+    final generalRating =
+        json['general_rating_percent'] ??
+        result['general_rating_percent'] ??
+        result['rating_percent'];
+    final cropGrade =
+        json['crop_relative_grade'] ?? result['grade'] ?? generalGrade;
+    final cropRating =
+        json['crop_relative_percent'] ?? result['rating_percent'] ?? generalRating;
+
     return SoilScanRecord(
       id: _asInt(json['id']),
       userId: _asInt(json['user_id']),
-      cropName: (json['crop_name'] ?? '').toString(),
+      cropName: (json['crop_name'] ?? json['plant'] ?? result['plant'] ?? '')
+          .toString(),
       ph: _asDouble(json['ph']),
       ec: _asDouble(json['ec']),
       moisture: _asDouble(json['moisture']),
       temperature: _asDouble(json['temperature']),
       visualSoilClass: (json['visual_soil_class'] ?? 'Not captured').toString(),
-      generalGrade: (json['general_grade'] ?? '').toString(),
-      generalRatingPercent: _asDouble(json['general_rating_percent']),
-      cropRelativeGrade: (json['crop_relative_grade'] ?? '').toString(),
-      cropRelativePercent: _asDouble(json['crop_relative_percent']),
-      remediationTip: (json['remediation_tip'] ?? '').toString(),
+      generalGrade: (generalGrade ?? '').toString(),
+      generalRatingPercent: _asDouble(generalRating),
+      cropRelativeGrade: (cropGrade ?? '').toString(),
+      cropRelativePercent: _asDouble(cropRating),
+      remediationTip: (json['remediation_tip'] ?? result['remediation_tip'] ?? '')
+          .toString(),
       createdAt: _asDate(json['created_at']) ?? DateTime.now(),
       ownerName: json['owner_name']?.toString(),
       ownerEmail: json['owner_email']?.toString(),
-      status: json['status']?.toString(),
+      status: (json['submission_status'] ?? json['status'])?.toString(),
+    );
+  }
+}
+
+class HeatmapScan {
+  const HeatmapScan({
+    required this.id,
+    required this.latitude,
+    required this.longitude,
+    required this.grade,
+    required this.ph,
+    required this.ec,
+    required this.moisture,
+    required this.temperature,
+    this.score,
+    this.reviewedAt,
+  });
+
+  final int id;
+  final double latitude;
+  final double longitude;
+  final String grade;
+  final double? score;
+  final double ph;
+  final double ec;
+  final double moisture;
+  final double temperature;
+  final DateTime? reviewedAt;
+
+  factory HeatmapScan.fromJson(Map<String, dynamic> json) {
+    return HeatmapScan(
+      id: _asInt(json['id']),
+      latitude: _asDouble(json['latitude']),
+      longitude: _asDouble(json['longitude']),
+      grade: (json['grade'] ?? '').toString(),
+      score: _asNullableDouble(json['score'] ?? json['rating']),
+      ph: _asDouble(json['ph']),
+      ec: _asDouble(json['ec']),
+      moisture: _asDouble(json['moisture']),
+      temperature: _asDouble(json['temperature']),
+      reviewedAt: _asDate(json['reviewed_at']),
     );
   }
 }
@@ -198,6 +259,13 @@ double _asDouble(Object? value) {
     return value.toDouble();
   }
   return double.tryParse(value?.toString() ?? '') ?? 0;
+}
+
+double? _asNullableDouble(Object? value) {
+  if (value is num) {
+    return value.toDouble();
+  }
+  return value == null ? null : double.tryParse(value.toString());
 }
 
 DateTime? _asDate(Object? value) {

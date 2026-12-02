@@ -150,6 +150,74 @@ class ApiService {
         .toList();
   }
 
+  Future<List<SoilScanRecord>> fetchPendingReviews() async {
+    final response = await _send(
+      () => http.get(
+        Uri.parse('${ApiConfig.baseUrl}/expert/scans/pending'),
+        headers: _headers(),
+      ),
+    );
+    final body = _decodeBody(response);
+    if (body is! List) {
+      throw const ApiException('Unexpected pending review list from the server.');
+    }
+    return body
+        .map((item) => SoilScanRecord.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<SoilScanRecord> reviewScan({
+    required int scanId,
+    required String status,
+    String? reviewNotes,
+  }) async {
+    final response = await _send(
+      () => http.patch(
+        Uri.parse('${ApiConfig.baseUrl}/expert/scans/$scanId/review'),
+        headers: _headers(),
+        body: jsonEncode({
+          'status': status,
+          'review_notes': reviewNotes,
+        }),
+      ),
+    );
+    return SoilScanRecord.fromJson(_decodeMap(response));
+  }
+
+  Future<List<HeatmapScan>> fetchCabadbaranHeatmap({
+    double radiusKm = 25,
+  }) async {
+    final uri = Uri.parse('${ApiConfig.baseUrl}/heatmap/cabadbaran').replace(
+      queryParameters: {'radius_km': '$radiusKm'},
+    );
+    final response = await _send(
+      () => http.get(uri, headers: _headers()),
+    );
+    final body = _decodeBody(response);
+    if (body is! List) {
+      throw const ApiException('Unexpected heatmap data from the server.');
+    }
+    return body
+        .map((item) => HeatmapScan.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<UserProfile>> fetchUsers() async {
+    final response = await _send(
+      () => http.get(
+        Uri.parse('${ApiConfig.baseUrl}/admin/users'),
+        headers: _headers(),
+      ),
+    );
+    final body = _decodeBody(response);
+    if (body is! List) {
+      throw const ApiException('Unexpected user list from the server.');
+    }
+    return body
+        .map((item) => UserProfile.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
   Future<AdminOverview> fetchOverview() async {
     final response = await _send(
       () => http.get(
