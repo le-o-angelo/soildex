@@ -1,13 +1,227 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:soildex/models/soil_sample_reading.dart';
 import 'package:soildex/models/soil_models.dart';
+import 'package:soildex/services/api_service.dart';
 import 'package:soildex/services/ble_soil_probe_source.dart';
 import 'package:soildex/services/manual_soil_probe_source.dart';
 import 'package:soildex/services/soil_probe_source.dart';
 
 void main() {
+  setUp(() {
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+  });
+
+  test(
+    'paginated list clients parse metadata and legacy list responses',
+    () async {
+      Uri? requestedUri;
+      await http.runWithClient(
+        () async {
+          final page = await ApiService.instance.fetchUsers(
+            page: 2,
+            pageSize: 12,
+            search: 'maria',
+            role: 'expert',
+          );
+          expect(page.items.single.username, 'maria');
+          expect(page.total, 25);
+          expect(page.page, 2);
+          expect(page.totalPages, 3);
+          expect(page.hasPrev, isTrue);
+          expect(page.hasNext, isTrue);
+        },
+        () => MockClient((request) async {
+          requestedUri = request.url;
+          return http.Response(
+            jsonEncode({
+              'items': [
+                {
+                  'id': 8,
+                  'username': 'maria',
+                  'email': 'maria@example.com',
+                  'role': 'expert',
+                },
+              ],
+              'total': 25,
+              'page': 2,
+              'page_size': 12,
+              'total_pages': 3,
+              'has_next': true,
+              'has_prev': true,
+            }),
+            200,
+          );
+        }),
+      );
+
+      expect(requestedUri!.queryParameters, {
+        'page': '2',
+        'page_size': '12',
+        'search': 'maria',
+        'role': 'expert',
+      });
+
+      final legacyPage = PageResult<int>.fromJson(
+        [
+          {'id': 1},
+          {'id': 2},
+          {'id': 3},
+        ],
+        requestedPage: 2,
+        requestedPageSize: 2,
+        parseItem: (json) => json['id'] as int,
+      );
+      expect(legacyPage.items, [3]);
+      expect(legacyPage.total, 3);
+      expect(legacyPage.totalPages, 2);
+    },
+  );
+
+  test(
+    'crop catalog and rankings parse the backend grouped response',
+    () async {
+      final requests = <Uri>[];
+      await http.runWithClient(
+        () async {
+          final catalog = await ApiService.instance.fetchCropCatalog();
+          final rankings = await ApiService.instance.fetchCropRankings(42);
+
+          expect(catalog.groups.map((group) => group.label), [
+            'Cereals',
+            'Legumes',
+            'Vegetables',
+          ]);
+          expect(catalog.crops.first.name, 'Palay (Paddy Rice)');
+          expect(rankings.single.rank, 1);
+          expect(rankings.single.categoryLabel, 'Cereal');
+          expect(rankings.single.suitabilityScore, 96.5);
+        },
+        () => MockClient((request) async {
+          requests.add(request.url);
+          if (request.url.path.endsWith('/crops')) {
+            return http.Response(
+              jsonEncode({
+                'groups': [
+                  {
+                    'plant_category': 'cereal',
+                    'crops': [
+                      {
+                        'id': 'palay',
+                        'name': 'Palay (Paddy Rice)',
+                        'plant_category': 'cereal',
+                        'note': 'Likes moist soil.',
+                      },
+                    ],
+                  },
+                  {'plant_category': 'legume', 'crops': []},
+                  {'plant_category': 'vegetable', 'crops': []},
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'scan_id': 42,
+              'rankings': [
+                {
+                  'rank': 1,
+                  'crop_id': 'palay',
+                  'name': 'Palay (Paddy Rice)',
+                  'plant_category': 'cereal',
+                  'suitability_score': 96.5,
+                  'grade': 'A',
+                  'reason': 'Optimal pH and moisture',
+                },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+
+      expect(requests, hasLength(2));
+      expect(requests.last.path, '/scans/42/crop-rankings');
+    },
+  );
+
+  test('soil-only saved scan uses the overall result and readable label', () {
+    final scan = SoilScanRecord.fromJson({
+      'id': 42,
+      'crop_type': 'soil_only',
+      'overall_grade': 'B',
+      'overall_score': 81.5,
+      'result': {'grade': 'B', 'rating_percent': 81.5},
+    });
+
+    expect(scan.cropName, 'No Plant — Soil Analysis Only');
+    expect(scan.cropType, 'soil_only');
+    expect(scan.generalGrade, 'B');
+    expect(scan.generalRatingPercent, 81.5);
+  });
+
+  test('heatmap crop filter is sent and suitability is parsed', () async {
+    Uri? requestedUri;
+    await http.runWithClient(
+      () async {
+        final heatmap = await ApiService.instance.fetchCabadbaranHeatmap(
+          crop: 'kamote',
+        );
+        expect(heatmap.scans.single.cropSuitability?.cropId, 'kamote');
+        expect(heatmap.scans.single.cropSuitability?.suitabilityScore, 88.2);
+      },
+      () => MockClient((request) async {
+        requestedUri = request.url;
+        return http.Response(
+          jsonEncode({
+            'scans': [
+              {
+                'id': 42,
+                'latitude': 9.1228,
+                'longitude': 125.5347,
+                'grade': 'A',
+                'score': 88.2,
+                'overall_grade': 'B',
+                'overall_score': 81.5,
+                'ph': 6.2,
+                'ec': 0.6,
+                'moisture': 48,
+                'temperature': 28,
+                'crop_suitability': {
+                  'crop_id': 'kamote',
+                  'suitability_score': 88.2,
+                  'grade': 'A',
+                  'reason': 'Optimal pH and moisture',
+                },
+                'crop_ratings': {
+                  'kamote': {
+                    'name': 'Kamote (Sweet Potato / Tops)',
+                    'score': 88.2,
+                    'grade': 'A',
+                    'plant_category': 'vegetable',
+                    'summary': 'Optimal pH and moisture',
+                  },
+                },
+              },
+            ],
+            'updated_as_of': '2026-12-03T03:42:00Z',
+          }),
+          200,
+        );
+      }),
+    );
+
+    expect(requestedUri?.queryParameters['crop'], 'kamote');
+  });
+
   test('scan record reads persisted backend grade and review fields', () {
     final scan = SoilScanRecord.fromJson({
       'id': 42,
@@ -20,6 +234,15 @@ void main() {
       'submission_status': 'pending_review',
       'latitude': 9.1228,
       'longitude': 125.5347,
+      'crop_ratings': {
+        'palay': {
+          'name': 'Palay (Paddy Rice)',
+          'score': 91,
+          'grade': 'A',
+          'plant_category': 'cereal',
+          'summary': 'Optimal pH and moisture',
+        },
+      },
       'review_notes': 'Check the reported EC value.',
       'reviewed_at': '2026-12-03T02:05:00+00:00',
       'owner_name': 'field_user',
@@ -46,6 +269,8 @@ void main() {
     expect(scan.reviewedAt, isNotNull);
     expect(scan.ownerName, 'field_user');
     expect(scan.ownerEmail, 'field_user@example.com');
+    expect(scan.cropRatings['palay']?.score, 91);
+    expect(scan.cropRatings['palay']?.summary, 'Optimal pH and moisture');
   });
 
   test('heatmap scan parses its coordinates and score', () {
@@ -59,6 +284,15 @@ void main() {
       'ec': 0.6,
       'moisture': 48,
       'temperature': 28,
+      'crop_ratings': {
+        'kamote': {
+          'name': 'Kamote (Sweet Potato / Tops)',
+          'score': 88.2,
+          'grade': 'A',
+          'plant_category': 'vegetable',
+          'summary': 'Optimal pH and moisture',
+        },
+      },
       'review_notes': 'Verified with the field reading.',
     });
 
@@ -67,6 +301,7 @@ void main() {
     expect(scan.score, 91);
     expect(scan.grade, 'A');
     expect(scan.reviewNotes, 'Verified with the field reading.');
+    expect(scan.cropRatings['kamote']?.score, 88.2);
   });
 
   test('admin scan records retain submitter attribution', () {

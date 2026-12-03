@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/soil_models.dart';
 import '../services/api_service.dart';
+import '../widgets/pagination_controls.dart';
 import '../widgets/soil_widgets.dart';
 
 class ExpertReviewQueueScreen extends StatefulWidget {
@@ -14,8 +15,12 @@ class ExpertReviewQueueScreen extends StatefulWidget {
 
 class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
   List<SoilScanRecord> _scans = const [];
+  PageResult<SoilScanRecord> _pageData = PageResult<SoilScanRecord>.empty();
   final Set<int> _busyScans = <int>{};
   final Map<int, TextEditingController> _reviewNotes = {};
+  final TextEditingController _searchController = TextEditingController();
+  int _page = 1;
+  String _search = '';
   bool _loading = true;
   String? _error;
 
@@ -36,6 +41,7 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
     for (final controller in _reviewNotes.values) {
       controller.dispose();
     }
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -43,18 +49,25 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
     return _reviewNotes.putIfAbsent(scanId, TextEditingController.new);
   }
 
-  Future<void> _loadQueue() async {
+  Future<void> _loadQueue({int? page}) async {
+    final requestedPage = page ?? _page;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final scans = await ApiService.instance.fetchPendingReviews();
+      final result = await ApiService.instance.fetchPendingReviews(
+        page: requestedPage,
+        pageSize: 12,
+        search: _search,
+      );
       if (!mounted) {
         return;
       }
       setState(() {
-        _scans = scans;
+        _pageData = result;
+        _scans = result.items;
+        _page = result.page;
         _loading = false;
       });
     } catch (error) {
@@ -225,6 +238,26 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(24),
               children: [
+                TextField(
+                  controller: _searchController,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    labelText: 'Search pending scans or submitters',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: IconButton(
+                      tooltip: 'Apply search',
+                      onPressed: () {
+                        _search = _searchController.text.trim();
+                        _loadQueue(page: 1);
+                      },
+                      icon: const Icon(Icons.arrow_forward),
+                    ),
+                  ),
+                  onSubmitted: (value) {
+                    _search = value.trim();
+                    _loadQueue(page: 1);
+                  },
+                ),
                 if (_loading)
                   const Padding(
                     padding: EdgeInsets.all(24),
@@ -327,6 +360,16 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
                     ),
                     const SizedBox(height: 12),
                   ],
+                if (!_loading && _error == null)
+                  PaginationControls(
+                    page: _pageData.page,
+                    totalPages: _pageData.totalPages,
+                    total: _pageData.total,
+                    hasNext: _pageData.hasNext,
+                    hasPrev: _pageData.hasPrev,
+                    loading: _loading,
+                    onPageChanged: (page) => _loadQueue(page: page),
+                  ),
               ],
             ),
           ),

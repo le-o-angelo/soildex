@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Generator
 
 from dotenv import load_dotenv
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
@@ -27,3 +27,23 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
+
+
+def ensure_soil_scan_crop_columns(bind: Engine = engine) -> None:
+    with bind.begin() as connection:
+        inspector = inspect(connection)
+        if not inspector.has_table("soil_scans"):
+            return
+        columns = {
+            column["name"] for column in inspector.get_columns("soil_scans")
+        }
+        additions = {
+            "crop_type": "VARCHAR(80)",
+            "plant_category": "VARCHAR(20)",
+            "crop_ratings": "JSON",
+        }
+        for column, sql_type in additions.items():
+            if column not in columns:
+                connection.execute(
+                    text(f"ALTER TABLE soil_scans ADD COLUMN {column} {sql_type}")
+                )

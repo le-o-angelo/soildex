@@ -57,6 +57,11 @@ class SoilScan(Base):
             "('personal_only', 'pending_review', 'approved', 'rejected')",
             name="ck_soil_scans_submission_status",
         ),
+        CheckConstraint(
+            "plant_category IS NULL OR plant_category IN "
+            "('cereal', 'legume', 'vegetable')",
+            name="ck_soil_scans_plant_category",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -68,6 +73,13 @@ class SoilScan(Base):
     ec: Mapped[float] = mapped_column(Float, nullable=False)
     temperature: Mapped[float] = mapped_column(Float, nullable=False)
     plant: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    crop_type: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    plant_category: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True
+    )
+    crop_ratings: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
     latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     location: Mapped[Optional[Any]] = mapped_column(

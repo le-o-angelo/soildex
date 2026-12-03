@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/soil_models.dart';
 import '../services/api_service.dart';
+import '../widgets/pagination_controls.dart';
 import '../widgets/soil_widgets.dart';
 
 class AdminLogsScreen extends StatefulWidget {
@@ -13,7 +14,12 @@ class AdminLogsScreen extends StatefulWidget {
 
 class _AdminLogsScreenState extends State<AdminLogsScreen> {
   List<SoilScanRecord> _scans = const [];
+  PageResult<SoilScanRecord> _pageData = PageResult<SoilScanRecord>.empty();
   final Set<int> _busyScans = {};
+  final TextEditingController _searchController = TextEditingController();
+  int _page = 1;
+  String _search = '';
+  String? _statusFilter;
   bool _loading = true;
   String? _error;
 
@@ -23,16 +29,30 @@ class _AdminLogsScreenState extends State<AdminLogsScreen> {
     _load();
   }
 
-  Future<void> _load() async {
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load({int? page}) async {
+    final requestedPage = page ?? _page;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final scans = await ApiService.instance.fetchAdminScans();
+      final result = await ApiService.instance.fetchAdminScans(
+        page: requestedPage,
+        pageSize: 12,
+        search: _search,
+        status: _statusFilter,
+      );
       if (!mounted) return;
       setState(() {
-        _scans = scans;
+        _pageData = result;
+        _scans = result.items;
+        _page = result.page;
         _loading = false;
       });
     } catch (error) {
@@ -300,6 +320,68 @@ class _AdminLogsScreenState extends State<AdminLogsScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(24),
               children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: _searchController,
+                      textInputAction: TextInputAction.search,
+                      decoration: InputDecoration(
+                        labelText: 'Search scans or submitters',
+                        prefixIcon: const Icon(Icons.search),
+                        suffixIcon: IconButton(
+                          tooltip: 'Apply search',
+                          onPressed: () {
+                            _search = _searchController.text.trim();
+                            _load(page: 1);
+                          },
+                          icon: const Icon(Icons.arrow_forward),
+                        ),
+                      ),
+                      onSubmitted: (value) {
+                        _search = value.trim();
+                        _load(page: 1);
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: 170,
+                      child: DropdownButtonFormField<String>(
+                        isExpanded: true,
+                        initialValue: _statusFilter ?? '',
+                        decoration: const InputDecoration(labelText: 'Status'),
+                        items: const [
+                          DropdownMenuItem(
+                            value: '',
+                            child: Text('All statuses'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'personal_only',
+                            child: Text('Personal'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'pending_review',
+                            child: Text('Pending'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'approved',
+                            child: Text('Approved'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'rejected',
+                            child: Text('Rejected'),
+                          ),
+                        ],
+                        onChanged: (value) {
+                          _statusFilter = value == null || value.isEmpty
+                              ? null
+                              : value;
+                          _load(page: 1);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
                 if (_loading)
                   const Center(child: CircularProgressIndicator())
                 else if (_error != null)
@@ -362,6 +444,16 @@ class _AdminLogsScreenState extends State<AdminLogsScreen> {
                         ),
                       ),
                     ),
+                if (!_loading && _error == null)
+                  PaginationControls(
+                    page: _pageData.page,
+                    totalPages: _pageData.totalPages,
+                    total: _pageData.total,
+                    hasNext: _pageData.hasNext,
+                    hasPrev: _pageData.hasPrev,
+                    loading: _loading,
+                    onPageChanged: (page) => _load(page: page),
+                  ),
               ],
             ),
           ),

@@ -150,6 +150,33 @@ class ApiService {
         .toList();
   }
 
+  Future<CropCatalog> fetchCropCatalog() async {
+    final response = await _send(
+      () => http.get(
+        Uri.parse('${ApiConfig.baseUrl}/crops'),
+        headers: _headers(),
+      ),
+    );
+    return CropCatalog.fromJson(_decodeMap(response));
+  }
+
+  Future<List<CropRanking>> fetchCropRankings(int scanId) async {
+    final response = await _send(
+      () => http.get(
+        Uri.parse('${ApiConfig.baseUrl}/scans/$scanId/crop-rankings'),
+        headers: _headers(),
+      ),
+    );
+    final data = _decodeMap(response);
+    final rankings = data['rankings'];
+    if (rankings is! List) {
+      throw const ApiException('Unexpected crop ranking data from the server.');
+    }
+    return rankings
+        .map((item) => CropRanking.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
   Future<SoilScanRecord> submitScanForReview(int scanId) async {
     final response = await _send(
       () => http.patch(
@@ -160,22 +187,18 @@ class ApiService {
     return SoilScanRecord.fromJson(_decodeMap(response));
   }
 
-  Future<List<SoilScanRecord>> fetchPendingReviews() async {
-    final response = await _send(
-      () => http.get(
-        Uri.parse('${ApiConfig.baseUrl}/expert/scans/pending'),
-        headers: _headers(),
-      ),
+  Future<PageResult<SoilScanRecord>> fetchPendingReviews({
+    int page = 1,
+    int pageSize = 12,
+    String? search,
+  }) {
+    return _fetchPage(
+      '/expert/scans/pending',
+      page: page,
+      pageSize: pageSize,
+      search: search,
+      parseItem: SoilScanRecord.fromJson,
     );
-    final body = _decodeBody(response);
-    if (body is! List) {
-      throw const ApiException(
-        'Unexpected pending review list from the server.',
-      );
-    }
-    return body
-        .map((item) => SoilScanRecord.fromJson(item as Map<String, dynamic>))
-        .toList();
   }
 
   Future<NotificationFeed> fetchNotifications() async {
@@ -226,20 +249,20 @@ class ApiService {
     return IssueReport.fromJson(_decodeMap(response));
   }
 
-  Future<List<IssueReport>> fetchIssues() async {
-    final response = await _send(
-      () => http.get(
-        Uri.parse('${ApiConfig.baseUrl}/issues'),
-        headers: _headers(),
-      ),
+  Future<PageResult<IssueReport>> fetchIssues({
+    int page = 1,
+    int pageSize = 12,
+    String? search,
+    String? status,
+  }) {
+    return _fetchPage(
+      '/issues',
+      page: page,
+      pageSize: pageSize,
+      search: search,
+      filters: {'status': status},
+      parseItem: IssueReport.fromJson,
     );
-    final body = _decodeBody(response);
-    if (body is! List) {
-      throw const ApiException('Unexpected issue list from the server.');
-    }
-    return body
-        .map((item) => IssueReport.fromJson(item as Map<String, dynamic>))
-        .toList();
   }
 
   Future<IssueReport> resolveIssue({
@@ -284,6 +307,7 @@ class ApiService {
     DateTime? endDate,
     String? month,
     String? week,
+    String? crop,
   }) async {
     final uri = Uri.parse('${ApiConfig.baseUrl}/heatmap/cabadbaran').replace(
       queryParameters: {
@@ -294,6 +318,7 @@ class ApiService {
         'end_date': ?endDate?.toIso8601String(),
         'month': ?month,
         'week': ?week,
+        'crop': ?crop,
       },
     );
     final response = await _send(() => http.get(uri, headers: _headers()));
@@ -317,36 +342,36 @@ class ApiService {
     );
   }
 
-  Future<List<UserProfile>> fetchUsers() async {
-    final response = await _send(
-      () => http.get(
-        Uri.parse('${ApiConfig.baseUrl}/admin/users'),
-        headers: _headers(),
-      ),
+  Future<PageResult<UserProfile>> fetchUsers({
+    int page = 1,
+    int pageSize = 12,
+    String? search,
+    String? role,
+  }) {
+    return _fetchPage(
+      '/admin/users',
+      page: page,
+      pageSize: pageSize,
+      search: search,
+      filters: {'role': role},
+      parseItem: UserProfile.fromJson,
     );
-    final body = _decodeBody(response);
-    if (body is! List) {
-      throw const ApiException('Unexpected user list from the server.');
-    }
-    return body
-        .map((item) => UserProfile.fromJson(item as Map<String, dynamic>))
-        .toList();
   }
 
-  Future<List<SoilScanRecord>> fetchAdminScans() async {
-    final response = await _send(
-      () => http.get(
-        Uri.parse('${ApiConfig.baseUrl}/admin/scans'),
-        headers: _headers(),
-      ),
+  Future<PageResult<SoilScanRecord>> fetchAdminScans({
+    int page = 1,
+    int pageSize = 12,
+    String? search,
+    String? status,
+  }) {
+    return _fetchPage(
+      '/admin/scans',
+      page: page,
+      pageSize: pageSize,
+      search: search,
+      filters: {'status': status},
+      parseItem: SoilScanRecord.fromJson,
     );
-    final body = _decodeBody(response);
-    if (body is! List) {
-      throw const ApiException('Unexpected admin scan list from the server.');
-    }
-    return body
-        .map((item) => SoilScanRecord.fromJson(item as Map<String, dynamic>))
-        .toList();
   }
 
   Future<SoilScanRecord> overrideScan({
@@ -363,17 +388,20 @@ class ApiService {
     return SoilScanRecord.fromJson(_decodeMap(response));
   }
 
-  Future<List<AuditLogRecord>> fetchAuditLogs({int limit = 1000}) async {
-    final uri = Uri.parse('${ApiConfig.baseUrl}/admin/audit-logs')
-        .replace(queryParameters: {'limit': '$limit'});
-    final response = await _send(() => http.get(uri, headers: _headers()));
-    final body = _decodeBody(response);
-    if (body is! List) {
-      throw const ApiException('Unexpected audit log list from the server.');
-    }
-    return body
-        .map((item) => AuditLogRecord.fromJson(item as Map<String, dynamic>))
-        .toList();
+  Future<PageResult<AuditLogRecord>> fetchAuditLogs({
+    int page = 1,
+    int pageSize = 12,
+    String? search,
+    String? action,
+  }) {
+    return _fetchPage(
+      '/admin/audit-logs',
+      page: page,
+      pageSize: pageSize,
+      search: search,
+      filters: {'action': action},
+      parseItem: AuditLogRecord.fromJson,
+    );
   }
 
   Future<AdminOverview> fetchOverview() async {
@@ -418,6 +446,33 @@ class ApiService {
     _user = null;
     await _prefs.remove(_tokenKey);
     await _prefs.remove(_userKey);
+  }
+
+  Future<PageResult<T>> _fetchPage<T>(
+    String path, {
+    required int page,
+    required int pageSize,
+    required T Function(Map<String, dynamic>) parseItem,
+    String? search,
+    Map<String, String?> filters = const {},
+  }) async {
+    final queryParameters = <String, String>{
+      'page': '$page',
+      'page_size': '$pageSize',
+      if (search?.trim().isNotEmpty == true) 'search': search!.trim(),
+      for (final entry in filters.entries)
+        if (entry.value?.trim().isNotEmpty == true)
+          entry.key: entry.value!.trim(),
+    };
+    final uri = Uri.parse('${ApiConfig.baseUrl}$path')
+        .replace(queryParameters: queryParameters);
+    final response = await _send(() => http.get(uri, headers: _headers()));
+    return PageResult<T>.fromJson(
+      _decodeBody(response),
+      requestedPage: page,
+      requestedPageSize: pageSize,
+      parseItem: parseItem,
+    );
   }
 
   Future<UserProfile> _storeAuth(Map<String, dynamic> json) async {

@@ -248,3 +248,43 @@ class SoilPageBody extends StatelessWidget {
     );
   }
 }
+
+const soilParameterHelpMessage =
+    'Overall Rating: Combined soil health and fertility score (A to F).\n'
+    'pH: Soil acidity or alkalinity; 5.5–7.0 is ideal for most Filipino crops.\n'
+    'EC (Salinity): Electrical conductivity in dS/m shows dissolved nutrient '
+    'salts; overly high EC causes salt stress.\n'
+    'Moisture %: Volumetric water content in the root zone (dry, optimal, or '
+    'waterlogged).\n'
+    'Temperature (°C): Root-zone soil temperature affects germination and '
+    'nutrient uptake.';
+
+class SoilParameterHelpButton extends StatelessWidget {
+  const SoilParameterHelpButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: 'About soil parameters',
+      visualDensity: VisualDensity.compact,
+      onPressed: () {
+        showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Soil parameters'),
+            content: const SingleChildScrollView(
+              child: Text(soilParameterHelpMessage),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Close'),
+              ),
+            ],
+          ),
+        );
+      },
+      icon: const Icon(Icons.info_outline),
+    );
+  }
+}

@@ -7,6 +7,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../models/mock_data.dart';
 import '../models/soil_sample_reading.dart';
+import '../models/soil_models.dart';
 import '../services/api_service.dart';
 import '../services/ble_soil_probe_source.dart';
 import '../services/manual_soil_probe_source.dart';
@@ -41,8 +42,11 @@ class _ScanScreenState extends State<ScanScreen> {
   late final StreamSubscription<ProbeConnectionState> _bleStateSubscription;
   late final StreamSubscription<SoilSampleReading> _bleReadingSubscription;
 
-  // Null until the user picks a crop from the dropdown.
-  String? _crop;
+  static const String _soilOnlyCropId = 'soil_only';
+  String _selectedCropId = _soilOnlyCropId;
+  List<CropGroup> _cropGroups = const [];
+  bool _cropCatalogLoading = true;
+  String? _cropCatalogError;
 
   _ScanInputMode _inputMode = _ScanInputMode.manual;
   ProbeConnectionState _bleConnectionState = ProbeConnectionState.unavailable;
@@ -76,6 +80,46 @@ class _ScanScreenState extends State<ScanScreen> {
         }
       },
     );
+    _loadCropCatalog();
+  }
+
+  Future<void> _loadCropCatalog() async {
+    try {
+      final catalog = await ApiService.instance.fetchCropCatalog();
+      if (mounted) {
+        setState(() {
+          _cropGroups = catalog.groups;
+          _cropCatalogLoading = false;
+        });
+      }
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _cropCatalogError = error is ApiException
+            ? error.message
+            : error.toString();
+        _cropCatalogLoading = false;
+      });
+      if (error is ApiException && error.statusCode == 401) {
+        await logOut(context);
+      }
+    }
+  }
+
+  CropOption? get _selectedCrop {
+    if (_selectedCropId == _soilOnlyCropId) {
+      return null;
+    }
+    for (final group in _cropGroups) {
+      for (final crop in group.crops) {
+        if (crop.id == _selectedCropId) {
+          return crop;
+        }
+      }
+    }
+    return null;
   }
 
   @override
@@ -322,10 +366,7 @@ class _ScanScreenState extends State<ScanScreen> {
     if (!(_formKey.currentState?.validate() ?? false)) {
       return;
     }
-    final crop = _crop;
-    if (crop == null) {
-      return;
-    }
+    final crop = _selectedCrop;
     if (submitForReview && !_hasValidCoordinates) {
       showSoilError(
         context,
@@ -386,7 +427,7 @@ class _ScanScreenState extends State<ScanScreen> {
     try {
       final data = await ApiService.instance.rateSoil(
         reading: reading,
-        plantKey: crop.toLowerCase(),
+        plantKey: crop?.name ?? _soilOnlyCropId,
         submitForReview: submitForReview,
       );
 
@@ -408,7 +449,9 @@ class _ScanScreenState extends State<ScanScreen> {
           ? '$generalGrade ($generalPercent%)'
           : generalGrade;
 
-      final String cropGradeDisplay = ratingPercent.isNotEmpty
+      final String cropGradeDisplay = _selectedCropId == _soilOnlyCropId
+          ? generalGradeDisplay
+          : ratingPercent.isNotEmpty
           ? '$grade ($ratingPercent%)'
           : grade;
 
@@ -419,7 +462,7 @@ class _ScanScreenState extends State<ScanScreen> {
           : 'Not captured';
 
       final scan = SoilScan(
-        cropName: crop,
+        cropName: crop?.name ?? 'No Plant — Soil Analysis Only',
         scannedAt: reading.capturedAt,
         ph: reading.ph,
         ec: reading.ec,
@@ -429,6 +472,9 @@ class _ScanScreenState extends State<ScanScreen> {
         cropRelativeGrade: cropGradeDisplay,
         visualSoilClass: textureDisplay,
         remediationTip: tip,
+        scanId: int.tryParse(data['scan_id']?.toString() ?? ''),
+        cropId: _selectedCropId,
+        cropRatings: cropRatingsFromJson(data['crop_ratings']),
       );
 
       saveScan(scan);
@@ -466,6 +512,7 @@ class _ScanScreenState extends State<ScanScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final selectedCropNote = _selectedCrop?.note;
     return Scaffold(
       appBar: AppBar(title: const Text('New Scan')),
       body: Center(
@@ -473,332 +520,389 @@ class _ScanScreenState extends State<ScanScreen> {
           constraints: const BoxConstraints(maxWidth: 720),
           child: Form(
             key: _formKey,
-            child: ListView(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(24),
-              children: [
-                const Text(
-                  'Enter the soil readings, then choose whether to save them privately or submit them for expert review.',
-                ),
-                const SizedBox(height: 24),
-                SegmentedButton<_ScanInputMode>(
-                  segments: const [
-                    ButtonSegment<_ScanInputMode>(
-                      value: _ScanInputMode.manual,
-                      label: Text('Manual Input'),
-                      icon: Icon(Icons.edit_outlined),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Enter the soil readings, then choose whether to save them privately or submit them for expert review.',
+                  ),
+                  const SizedBox(height: 24),
+                  SegmentedButton<_ScanInputMode>(
+                    segments: const [
+                      ButtonSegment<_ScanInputMode>(
+                        value: _ScanInputMode.manual,
+                        label: Text('Manual Input'),
+                        icon: Icon(Icons.edit_outlined),
+                      ),
+                      ButtonSegment<_ScanInputMode>(
+                        value: _ScanInputMode.bleProbe,
+                        label: Text('BLE Probe (Auto)'),
+                        icon: Icon(Icons.bluetooth_searching),
+                      ),
+                    ],
+                    selected: {_inputMode},
+                    onSelectionChanged: (selection) {
+                      _selectInputMode(selection.first);
+                    },
+                  ),
+                  if (_inputMode == _ScanInputMode.bleProbe) ...[
+                    const SizedBox(height: 12),
+                    Card(
+                      child: ListTile(
+                        leading: Icon(
+                          _bleConnectionState == ProbeConnectionState.connected
+                              ? Icons.bluetooth_connected
+                              : Icons.bluetooth_disabled_outlined,
+                        ),
+                        title: Text(
+                          _bleConnectionState == ProbeConnectionState.connected
+                              ? 'BLE probe status: Connected'
+                              : 'BLE probe status: Not paired',
+                        ),
+                        subtitle: Text(_bleStatusMessage),
+                      ),
                     ),
-                    ButtonSegment<_ScanInputMode>(
-                      value: _ScanInputMode.bleProbe,
-                      label: Text('BLE Probe (Auto)'),
-                      icon: Icon(Icons.bluetooth_searching),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        _gpsLoading
+                            ? Icons.gps_not_fixed
+                            : Icons.my_location_outlined,
+                      ),
+                      title: const Text('Automatic GPS'),
+                      subtitle: Text(_gpsStatus),
+                      trailing: IconButton(
+                        tooltip: 'Retry GPS',
+                        onPressed: _gpsLoading ? null : _fetchCurrentLocation,
+                        icon: const Icon(Icons.refresh),
+                      ),
                     ),
                   ],
-                  selected: {_inputMode},
-                  onSelectionChanged: (selection) {
-                    _selectInputMode(selection.first);
-                  },
-                ),
-                if (_inputMode == _ScanInputMode.bleProbe) ...[
                   const SizedBox(height: 12),
-                  Card(
-                    child: ListTile(
-                      leading: Icon(
-                        _bleConnectionState == ProbeConnectionState.connected
-                            ? Icons.bluetooth_connected
-                            : Icons.bluetooth_disabled_outlined,
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: _selectedCropId,
+                    decoration: const InputDecoration(
+                      labelText: 'Plant (optional)',
+                      helperText:
+                          'Choose soil-only analysis or a crop to compare.',
+                    ),
+                    items: [
+                      const DropdownMenuItem<String>(
+                        value: _soilOnlyCropId,
+                        child: Text(
+                          'No Plant — Soil Analysis Only',
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                      title: Text(
-                        _bleConnectionState == ProbeConnectionState.connected
-                            ? 'BLE probe status: Connected'
-                            : 'BLE probe status: Not paired',
+                      for (final group in _cropGroups) ...[
+                        DropdownMenuItem<String>(
+                          value: '__group_${group.plantCategory}',
+                          enabled: false,
+                          child: Text(
+                            group.label,
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        for (final crop in group.crops)
+                          DropdownMenuItem<String>(
+                            value: crop.id,
+                            child: Text(
+                              crop.name,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                    ],
+                    onChanged: (value) {
+                      if (value != null && !value.startsWith('__group_')) {
+                        setState(() => _selectedCropId = value);
+                      }
+                    },
+                  ),
+                  if (_cropCatalogLoading)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 6),
+                      child: LinearProgressIndicator(),
+                    )
+                  else if (_cropCatalogError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        'Crop list unavailable: $_cropCatalogError. '
+                        'Soil-only analysis is still available.',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
                       ),
-                      subtitle: Text(_bleStatusMessage),
+                    )
+                  else if (selectedCropNote != null &&
+                      selectedCropNote.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(selectedCropNote),
+                    ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: _phController,
+                    readOnly: _inputMode == _ScanInputMode.bleProbe,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: const InputDecoration(labelText: 'Soil pH'),
+                    validator: (value) => _numberInRange(
+                      value,
+                      label: 'Soil pH',
+                      min: 0,
+                      max: 14,
                     ),
                   ),
-                  ListTile(
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: _ecController,
+                    readOnly: _inputMode == _ScanInputMode.bleProbe,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: const InputDecoration(labelText: 'EC (dS/m)'),
+                    validator: (value) =>
+                        _numberInRange(value, label: 'EC', min: 0, max: 20),
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: _moistureController,
+                    readOnly: _inputMode == _ScanInputMode.bleProbe,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: 'Moisture (%)',
+                    ),
+                    validator: (value) => _numberInRange(
+                      value,
+                      label: 'Moisture',
+                      min: 0,
+                      max: 100,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: _temperatureController,
+                    readOnly: _inputMode == _ScanInputMode.bleProbe,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                      signed: true,
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: 'Temperature (°C)',
+                    ),
+                    validator: (value) => _numberInRange(
+                      value,
+                      label: 'Temperature',
+                      min: -10,
+                      max: 60,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Pinpoint the scan location',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: _latitudeController,
+                          readOnly: _inputMode == _ScanInputMode.bleProbe,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                            signed: true,
+                          ),
+                          decoration: const InputDecoration(
+                            labelText: 'Latitude',
+                            hintText: '9.1228',
+                          ),
+                          onChanged: (_) => _onCoordinatesChanged(),
+                          validator: (value) => _coordinateValidator(
+                            value,
+                            label: 'Latitude',
+                            min: -90,
+                            max: 90,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextFormField(
+                          controller: _longitudeController,
+                          readOnly: _inputMode == _ScanInputMode.bleProbe,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                            signed: true,
+                          ),
+                          decoration: const InputDecoration(
+                            labelText: 'Longitude',
+                            hintText: '125.5347',
+                          ),
+                          onChanged: (_) => _onCoordinatesChanged(),
+                          validator: (value) => _coordinateValidator(
+                            value,
+                            label: 'Longitude',
+                            min: -180,
+                            max: 180,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    height: 280,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Stack(
+                        children: [
+                          FlutterMap(
+                            mapController: _mapController,
+                            options: MapOptions(
+                              initialCenter: _cabadbaranCenter,
+                              initialZoom: 12,
+                              interactionOptions: InteractionOptions(
+                                flags:
+                                    InteractiveFlag.pinchZoom |
+                                    InteractiveFlag.doubleTapZoom |
+                                    (_mapPanEnabled
+                                        ? InteractiveFlag.drag |
+                                              InteractiveFlag.flingAnimation
+                                        : 0),
+                              ),
+                              onMapReady: () {
+                                _mapReady = true;
+                              },
+                              onTap: _onMapTap,
+                            ),
+                            children: [
+                              TileLayer(
+                                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                                userAgentPackageName: 'com.example.soildex',
+                              ),
+                              if (_selectedLocation case final location?)
+                                MarkerLayer(
+                                  markers: [
+                                    Marker(
+                                      point: location,
+                                      width: 40,
+                                      height: 48,
+                                      child: const Icon(
+                                        Icons.location_on,
+                                        size: 40,
+                                        color: Colors.red,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ExpandableAttributionLayer(
+                                expandedBuilder: (context) => const Padding(
+                                  padding: EdgeInsets.all(8),
+                                  child: Text('© OpenStreetMap contributors'),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Positioned(
+                            top: 8,
+                            right: 8,
+                            child: FilledButton.tonalIcon(
+                              onPressed: () {
+                                setState(
+                                  () => _mapPanEnabled = !_mapPanEnabled,
+                                );
+                              },
+                              icon: Icon(
+                                _mapPanEnabled
+                                    ? Icons.lock_open
+                                    : Icons.lock_outline,
+                              ),
+                              label: Text(
+                                _mapPanEnabled
+                                    ? 'Lock Map Pan'
+                                    : 'Unlock Map Pan',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Tap the map to set or move the location pin. Pan is locked by default so page scrolling stays smooth.',
+                  ),
+                  const SizedBox(height: 16),
+                  SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: Icon(
-                      _gpsLoading
-                          ? Icons.gps_not_fixed
-                          : Icons.my_location_outlined,
+                    title: const Text('Soil Photo Captured'),
+                    subtitle: const Text(
+                      'Simulated. Texture is guessed from moisture when this is on.',
                     ),
-                    title: const Text('Automatic GPS'),
-                    subtitle: Text(_gpsStatus),
-                    trailing: IconButton(
-                      tooltip: 'Retry GPS',
-                      onPressed: _gpsLoading ? null : _fetchCurrentLocation,
-                      icon: const Icon(Icons.refresh),
+                    value: _photoCaptured,
+                    onChanged: (value) {
+                      setState(() => _photoCaptured = value);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed:
+                        _isSubmitting ||
+                            (_inputMode == _ScanInputMode.bleProbe &&
+                                _latestBleReading == null)
+                        ? null
+                        : () => _runScan(submitForReview: false),
+                    icon: _isSubmitting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.save_outlined),
+                    label: Text(
+                      _isSubmitting ? 'Saving…' : 'Save to My Logs (Private)',
                     ),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed:
+                        _isSubmitting ||
+                            !_hasValidCoordinates ||
+                            (_inputMode == _ScanInputMode.bleProbe &&
+                                _latestBleReading == null)
+                        ? null
+                        : () => _runScan(submitForReview: true),
+                    icon: _isSubmitting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.fact_check_outlined),
+                    label: Text(
+                      _isSubmitting
+                          ? 'Submitting…'
+                          : 'Submit for Expert Evaluation',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _hasValidCoordinates
+                        ? 'Expert evaluation sends this scan to the review queue.'
+                        : 'Expert evaluation requires valid latitude and longitude; private logs do not.',
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: _crop,
-                  decoration: const InputDecoration(labelText: 'Target Crop'),
-                  items: [
-                    for (final crop in targetCrops)
-                      DropdownMenuItem<String>(value: crop, child: Text(crop)),
-                  ],
-                  onChanged: (value) {
-                    setState(() => _crop = value);
-                  },
-                  validator: (value) {
-                    if (value == null || value.isEmpty) {
-                      return 'Choose a target crop.';
-                    }
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _phController,
-                  readOnly: _inputMode == _ScanInputMode.bleProbe,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(labelText: 'Soil pH'),
-                  validator: (value) =>
-                      _numberInRange(value, label: 'Soil pH', min: 0, max: 14),
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _ecController,
-                  readOnly: _inputMode == _ScanInputMode.bleProbe,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(labelText: 'EC (dS/m)'),
-                  validator: (value) =>
-                      _numberInRange(value, label: 'EC', min: 0, max: 20),
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _moistureController,
-                  readOnly: _inputMode == _ScanInputMode.bleProbe,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(labelText: 'Moisture (%)'),
-                  validator: (value) => _numberInRange(
-                    value,
-                    label: 'Moisture',
-                    min: 0,
-                    max: 100,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _temperatureController,
-                  readOnly: _inputMode == _ScanInputMode.bleProbe,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                    signed: true,
-                  ),
-                  decoration: const InputDecoration(
-                    labelText: 'Temperature (°C)',
-                  ),
-                  validator: (value) => _numberInRange(
-                    value,
-                    label: 'Temperature',
-                    min: -10,
-                    max: 60,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Pinpoint the scan location',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: _latitudeController,
-                        readOnly: _inputMode == _ScanInputMode.bleProbe,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                          signed: true,
-                        ),
-                        decoration: const InputDecoration(
-                          labelText: 'Latitude',
-                          hintText: '9.1228',
-                        ),
-                        onChanged: (_) => _onCoordinatesChanged(),
-                        validator: (value) => _coordinateValidator(
-                          value,
-                          label: 'Latitude',
-                          min: -90,
-                          max: 90,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: TextFormField(
-                        controller: _longitudeController,
-                        readOnly: _inputMode == _ScanInputMode.bleProbe,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                          signed: true,
-                        ),
-                        decoration: const InputDecoration(
-                          labelText: 'Longitude',
-                          hintText: '125.5347',
-                        ),
-                        onChanged: (_) => _onCoordinatesChanged(),
-                        validator: (value) => _coordinateValidator(
-                          value,
-                          label: 'Longitude',
-                          min: -180,
-                          max: 180,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  height: 280,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: Stack(
-                      children: [
-                        FlutterMap(
-                          mapController: _mapController,
-                          options: MapOptions(
-                            initialCenter: _cabadbaranCenter,
-                            initialZoom: 12,
-                            interactionOptions: InteractionOptions(
-                              flags:
-                                  InteractiveFlag.pinchZoom |
-                                  InteractiveFlag.doubleTapZoom |
-                                  (_mapPanEnabled
-                                      ? InteractiveFlag.drag |
-                                            InteractiveFlag.flingAnimation
-                                      : 0),
-                            ),
-                            onMapReady: () {
-                              _mapReady = true;
-                            },
-                            onTap: _onMapTap,
-                          ),
-                          children: [
-                            TileLayer(
-                              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                              userAgentPackageName: 'com.example.soildex',
-                            ),
-                            if (_selectedLocation case final location?)
-                              MarkerLayer(
-                                markers: [
-                                  Marker(
-                                    point: location,
-                                    width: 40,
-                                    height: 48,
-                                    child: const Icon(
-                                      Icons.location_on,
-                                      size: 40,
-                                      color: Colors.red,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ExpandableAttributionLayer(
-                              expandedBuilder: (context) => const Padding(
-                                padding: EdgeInsets.all(8),
-                                child: Text('© OpenStreetMap contributors'),
-                              ),
-                            ),
-                          ],
-                        ),
-                        Positioned(
-                          top: 8,
-                          right: 8,
-                          child: FilledButton.tonalIcon(
-                            onPressed: () {
-                              setState(() => _mapPanEnabled = !_mapPanEnabled);
-                            },
-                            icon: Icon(
-                              _mapPanEnabled
-                                  ? Icons.lock_open
-                                  : Icons.lock_outline,
-                            ),
-                            label: Text(
-                              _mapPanEnabled
-                                  ? 'Lock Map Pan'
-                                  : 'Unlock Map Pan',
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Tap the map to set or move the location pin. Pan is locked by default so page scrolling stays smooth.',
-                ),
-                const SizedBox(height: 16),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Soil Photo Captured'),
-                  subtitle: const Text(
-                    'Simulated. Texture is guessed from moisture when this is on.',
-                  ),
-                  value: _photoCaptured,
-                  onChanged: (value) {
-                    setState(() => _photoCaptured = value);
-                  },
-                ),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed:
-                      _isSubmitting ||
-                          (_inputMode == _ScanInputMode.bleProbe &&
-                              _latestBleReading == null)
-                      ? null
-                      : () => _runScan(submitForReview: false),
-                  icon: _isSubmitting
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.save_outlined),
-                  label: Text(
-                    _isSubmitting ? 'Saving…' : 'Save to My Logs (Private)',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  onPressed:
-                      _isSubmitting ||
-                          !_hasValidCoordinates ||
-                          (_inputMode == _ScanInputMode.bleProbe &&
-                              _latestBleReading == null)
-                      ? null
-                      : () => _runScan(submitForReview: true),
-                  icon: _isSubmitting
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.fact_check_outlined),
-                  label: Text(
-                    _isSubmitting
-                        ? 'Submitting…'
-                        : 'Submit for Expert Evaluation',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _hasValidCoordinates
-                      ? 'Expert evaluation sends this scan to the review queue.'
-                      : 'Expert evaluation requires valid latitude and longitude; private logs do not.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
+              ),
             ),
           ),
         ),

@@ -3,13 +3,11 @@
 // Nothing here talks to a server. The scan screen adds new readings to
 // sampleScans, and the dashboard reads that same list.
 
+import 'soil_models.dart';
+
 /// Someone using SoilDex. [role] is either "Farmer" or "Agronomist".
 class AppUser {
-  const AppUser({
-    required this.name,
-    required this.email,
-    required this.role,
-  });
+  const AppUser({required this.name, required this.email, required this.role});
 
   final String name;
   final String email;
@@ -32,8 +30,14 @@ class SoilScan {
     required this.cropRelativeGrade,
     required this.remediationTip,
     required this.scannedAt,
+    this.scanId,
+    this.cropId,
+    this.cropRatings = const {},
   });
 
+  final int? scanId;
+  final String? cropId;
+  final Map<String, CropRating> cropRatings;
   final String cropName;
   final double ph;
   final double ec;
@@ -57,9 +61,6 @@ class SoilScan {
 
 /// Choices shown in the register screen dropdown.
 const List<String> userRoles = <String>['Farmer', 'Agronomist'];
-
-/// Choices shown in the scan screen dropdown.
-const List<String> targetCrops = <String>['Paddy Rice', 'Cacao', 'Banana'];
 
 /// The person we treat as logged in. Register overwrites this.
 AppUser currentUser = const AppUser(

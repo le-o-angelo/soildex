@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/soil_models.dart';
 import '../services/api_service.dart';
+import '../widgets/pagination_controls.dart';
 import '../widgets/soil_widgets.dart';
 
 class UserRoleManagementScreen extends StatefulWidget {
@@ -16,7 +17,12 @@ class _UserRoleManagementScreenState extends State<UserRoleManagementScreen> {
   static const List<String> _roles = ['user', 'expert', 'admin'];
 
   List<UserProfile> _users = const [];
+  PageResult<UserProfile> _pageData = PageResult<UserProfile>.empty();
   final Set<int> _busyUsers = <int>{};
+  final TextEditingController _searchController = TextEditingController();
+  int _page = 1;
+  String _search = '';
+  String? _roleFilter;
   bool _loading = true;
   String? _error;
 
@@ -26,18 +32,32 @@ class _UserRoleManagementScreenState extends State<UserRoleManagementScreen> {
     _loadUsers();
   }
 
-  Future<void> _loadUsers() async {
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadUsers({int? page}) async {
+    final requestedPage = page ?? _page;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final users = await ApiService.instance.fetchUsers();
+      final result = await ApiService.instance.fetchUsers(
+        page: requestedPage,
+        pageSize: 12,
+        search: _search,
+        role: _roleFilter,
+      );
       if (!mounted) {
         return;
       }
       setState(() {
-        _users = users;
+        _pageData = result;
+        _users = result.items;
+        _page = result.page;
         _loading = false;
       });
     } catch (error) {
@@ -108,6 +128,57 @@ class _UserRoleManagementScreenState extends State<UserRoleManagementScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(24),
               children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: _searchController,
+                      textInputAction: TextInputAction.search,
+                      decoration: InputDecoration(
+                        labelText: 'Search users',
+                        prefixIcon: const Icon(Icons.search),
+                        suffixIcon: IconButton(
+                          tooltip: 'Apply search',
+                          onPressed: () {
+                            _search = _searchController.text.trim();
+                            _loadUsers(page: 1);
+                          },
+                          icon: const Icon(Icons.arrow_forward),
+                        ),
+                      ),
+                      onSubmitted: (value) {
+                        _search = value.trim();
+                        _loadUsers(page: 1);
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: 150,
+                      child: DropdownButtonFormField<String>(
+                        isExpanded: true,
+                        initialValue: _roleFilter ?? '',
+                        decoration: const InputDecoration(labelText: 'Role'),
+                        items: [
+                          const DropdownMenuItem(
+                            value: '',
+                            child: Text('All roles'),
+                          ),
+                          for (final role in _roles)
+                            DropdownMenuItem(
+                              value: role,
+                              child: Text(userRoleLabel(role)),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          _roleFilter = value == null || value.isEmpty
+                              ? null
+                              : value;
+                          _loadUsers(page: 1);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
                 if (_loading)
                   const Padding(
                     padding: EdgeInsets.all(24),
@@ -174,6 +245,16 @@ class _UserRoleManagementScreenState extends State<UserRoleManagementScreen> {
                         ),
                       ),
                     ),
+                if (!_loading && _error == null)
+                  PaginationControls(
+                    page: _pageData.page,
+                    totalPages: _pageData.totalPages,
+                    total: _pageData.total,
+                    hasNext: _pageData.hasNext,
+                    hasPrev: _pageData.hasPrev,
+                    loading: _loading,
+                    onPageChanged: (page) => _loadUsers(page: page),
+                  ),
               ],
             ),
           ),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/soil_models.dart';
 import '../services/api_service.dart';
+import '../widgets/pagination_controls.dart';
 import '../widgets/soil_widgets.dart';
 
 class IssueLogsScreen extends StatefulWidget {
@@ -15,7 +16,12 @@ class IssueLogsScreen extends StatefulWidget {
 
 class _IssueLogsScreenState extends State<IssueLogsScreen> {
   List<IssueReport> _issues = const [];
+  PageResult<IssueReport> _pageData = PageResult<IssueReport>.empty();
   final Set<int> _busyIssues = {};
+  final TextEditingController _searchController = TextEditingController();
+  int _page = 1;
+  String _search = '';
+  String? _statusFilter;
   bool _loading = true;
   String? _error;
 
@@ -25,16 +31,30 @@ class _IssueLogsScreenState extends State<IssueLogsScreen> {
     _loadIssues();
   }
 
-  Future<void> _loadIssues() async {
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadIssues({int? page}) async {
+    final requestedPage = page ?? _page;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final issues = await ApiService.instance.fetchIssues();
+      final result = await ApiService.instance.fetchIssues(
+        page: requestedPage,
+        pageSize: 12,
+        search: _search,
+        status: _statusFilter,
+      );
       if (!mounted) return;
       setState(() {
-        _issues = issues;
+        _pageData = result;
+        _issues = result.items;
+        _page = result.page;
         _loading = false;
       });
     } catch (error) {
@@ -113,6 +133,9 @@ class _IssueLogsScreenState extends State<IssueLogsScreen> {
         ];
       });
       showSoilMessage(context, 'Issue #${updated.id} resolved.');
+      if (_statusFilter == 'open') {
+        await _loadIssues(page: _page);
+      }
     } catch (error) {
       if (!mounted) return;
       showSoilError(context, error, onRetry: () => _resolve(issue));
@@ -140,6 +163,49 @@ class _IssueLogsScreenState extends State<IssueLogsScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(24),
               children: [
+                TextField(
+                  controller: _searchController,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    labelText: 'Search issue reports',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: IconButton(
+                      tooltip: 'Apply search',
+                      onPressed: () {
+                        _search = _searchController.text.trim();
+                        _loadIssues(page: 1);
+                      },
+                      icon: const Icon(Icons.arrow_forward),
+                    ),
+                  ),
+                  onSubmitted: (value) {
+                    _search = value.trim();
+                    _loadIssues(page: 1);
+                  },
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: 200,
+                  child: DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: _statusFilter ?? '',
+                    decoration: const InputDecoration(labelText: 'Status'),
+                    items: const [
+                      DropdownMenuItem(value: '', child: Text('All statuses')),
+                      DropdownMenuItem(value: 'open', child: Text('Open')),
+                      DropdownMenuItem(
+                        value: 'resolved',
+                        child: Text('Resolved'),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      _statusFilter = value == null || value.isEmpty
+                          ? null
+                          : value;
+                      _loadIssues(page: 1);
+                    },
+                  ),
+                ),
                 if (_loading)
                   const Padding(
                     padding: EdgeInsets.all(24),
@@ -239,6 +305,16 @@ class _IssueLogsScreenState extends State<IssueLogsScreen> {
                     ),
                     const SizedBox(height: 12),
                   ],
+                if (!_loading && _error == null)
+                  PaginationControls(
+                    page: _pageData.page,
+                    totalPages: _pageData.totalPages,
+                    total: _pageData.total,
+                    hasNext: _pageData.hasNext,
+                    hasPrev: _pageData.hasPrev,
+                    loading: _loading,
+                    onPageChanged: (page) => _loadIssues(page: page),
+                  ),
               ],
             ),
           ),

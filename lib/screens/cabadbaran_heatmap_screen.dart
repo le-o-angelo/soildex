@@ -4,16 +4,17 @@ import 'package:latlong2/latlong.dart';
 
 import '../models/soil_models.dart';
 import '../services/api_service.dart';
+import '../widgets/crop_rankings_button.dart';
 import '../widgets/soil_widgets.dart';
 
-enum _HeatmapParameter { grade, ph, ec, moisture, temperature }
+enum _HeatmapParameter { grade, temperature, ec, moisture, ph }
 
 extension on _HeatmapParameter {
   String get label => switch (this) {
-    _HeatmapParameter.grade => 'Overall Grade',
+    _HeatmapParameter.grade => 'Overall Rating',
     _HeatmapParameter.ph => 'pH',
     _HeatmapParameter.ec => 'EC',
-    _HeatmapParameter.moisture => 'Moisture',
+    _HeatmapParameter.moisture => 'Moisture %',
     _HeatmapParameter.temperature => 'Temperature',
   };
 
@@ -78,6 +79,9 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
 
   List<HeatmapScan> _scans = const [];
   _HeatmapParameter _selectedParameter = _HeatmapParameter.grade;
+  String? _selectedCropId;
+  List<CropGroup> _cropGroups = const [];
+  String? _cropCatalogError;
   String _selectedWindow = '12m';
   String? _selectedMonth;
   String? _selectedWeek;
@@ -86,14 +90,56 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
   DateTime? _updatedAsOf;
   bool _loading = true;
   String? _error;
+  int _heatmapRequestId = 0;
 
   @override
   void initState() {
     super.initState();
     _loadHeatmap();
+    _loadCropCatalog();
+  }
+
+  Future<void> _loadCropCatalog() async {
+    try {
+      final catalog = await ApiService.instance.fetchCropCatalog();
+      if (mounted) {
+        setState(() => _cropGroups = catalog.groups);
+      }
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _cropCatalogError = error is ApiException
+            ? error.message
+            : error.toString();
+      });
+      if (error is ApiException && error.statusCode == 401) {
+        await logOut(context);
+      }
+    }
+  }
+
+  CropOption? get _selectedCrop {
+    return _cropOptionForId(_selectedCropId);
+  }
+
+  CropOption? _cropOptionForId(String? id) {
+    if (id == null) {
+      return null;
+    }
+    for (final group in _cropGroups) {
+      for (final crop in group.crops) {
+        if (crop.id == id) {
+          return crop;
+        }
+      }
+    }
+    return null;
   }
 
   Future<void> _loadHeatmap() async {
+    final requestId = ++_heatmapRequestId;
     final windowMonths = _selectedWindow == '6m' ? 6 : 12;
     setState(() {
       _loading = true;
@@ -118,7 +164,7 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
         month: _selectedWeek == null ? _selectedMonth : null,
         week: _selectedWeek,
       );
-      if (!mounted) {
+      if (!mounted || requestId != _heatmapRequestId) {
         return;
       }
       setState(() {
@@ -134,7 +180,7 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) {
+      if (!mounted || requestId != _heatmapRequestId) {
         return;
       }
       setState(() {
@@ -147,17 +193,32 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
     }
   }
 
+  double _valueFor(HeatmapScan scan) {
+    final cropId = _selectedCropId;
+    if (cropId == null) {
+      return _selectedParameter.valueFor(scan);
+    }
+    return scan.cropRatings[cropId]?.score ??
+        scan.cropSuitability?.suitabilityScore ??
+        _selectedParameter.valueFor(scan);
+  }
+
   List<double> get _parameterValues => [
     for (final scan in _scans)
-      if (_selectedParameter.valueFor(scan).isFinite)
-        _selectedParameter.valueFor(scan),
+      if (_valueFor(scan).isFinite) _valueFor(scan),
   ];
 
-  double? get _minimumValue =>
-      _parameterValues.isEmpty ? null : _parameterValues.reduce(_min);
+  double? get _minimumValue => _parameterValues.isEmpty
+      ? null
+      : _selectedCropId != null
+      ? 0
+      : _parameterValues.reduce(_min);
 
-  double? get _maximumValue =>
-      _parameterValues.isEmpty ? null : _parameterValues.reduce(_max);
+  double? get _maximumValue => _parameterValues.isEmpty
+      ? null
+      : _selectedCropId != null
+      ? 100
+      : _parameterValues.reduce(_max);
 
   double _normalizedValue(HeatmapScan scan) {
     final minimum = _minimumValue;
@@ -165,7 +226,7 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
     if (minimum == null || maximum == null || minimum == maximum) {
       return 0.5;
     }
-    return ((_selectedParameter.valueFor(scan) - minimum) / (maximum - minimum))
+    return ((_valueFor(scan) - minimum) / (maximum - minimum))
         .clamp(0, 1)
         .toDouble();
   }
@@ -301,8 +362,12 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
     await _loadHeatmap();
   }
 
+  List<Color> get _activeRamp => _selectedCropId == null
+      ? _selectedParameter.colorRamp
+      : const [Color(0xFFC62828), Color(0xFFFFB300), Color(0xFF168447)];
+
   Color _colorFor(HeatmapScan scan) {
-    final ramp = _selectedParameter.colorRamp;
+    final ramp = _activeRamp;
     final value = _normalizedValue(scan);
     if (value <= 0.5) {
       return Color.lerp(ramp[0], ramp[1], value * 2) ?? ramp[0];
@@ -332,6 +397,7 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final selectedCrop = _selectedCrop;
     final map = Stack(
       children: [
         FlutterMap(
@@ -372,8 +438,11 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
           top: 10,
           left: 10,
           child: _HeatmapLegend(
-            parameter: _selectedParameter,
-            ramp: _selectedParameter.colorRamp,
+            label: selectedCrop == null
+                ? _selectedParameter.label
+                : '${selectedCrop.name} Suitability',
+            unit: _selectedCropId == null ? _selectedParameter.unit : '%',
+            ramp: _activeRamp,
             minimum: _minimumValue,
             maximum: _maximumValue,
           ),
@@ -429,21 +498,26 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
           const SizedBox(height: 12),
           LayoutBuilder(
             builder: (context, constraints) {
-              final controlWidth = constraints.maxWidth < 296
-                  ? constraints.maxWidth
-                  : ((constraints.maxWidth - 8) / 2)
-                        .clamp(144.0, 220.0)
-                        .toDouble();
+              final width = constraints.maxWidth;
+              final compact = width < 640;
+              final timeWidth = width < 360
+                  ? width
+                  : compact
+                  ? ((width - 8) / 2).clamp(160.0, 220.0).toDouble()
+                  : ((width - 96) / 3).clamp(160.0, 220.0).toDouble();
+              final analysisWidth = compact
+                  ? width
+                  : ((width - 8) / 2).clamp(280.0, 360.0).toDouble();
+              const stepperWidth = 80.0;
               Widget dropdownText(String text) =>
                   Text(text, maxLines: 1, overflow: TextOverflow.ellipsis);
-
-              return Wrap(
+              final timelineControls = Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   SizedBox(
-                    width: controlWidth,
+                    width: timeWidth,
                     child: DropdownButtonFormField<String>(
                       isExpanded: true,
                       initialValue: _selectedWindow,
@@ -468,28 +542,8 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
                       onChanged: _selectWindow,
                     ),
                   ),
-                  if (_showPeriodStepper)
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: 'Previous period',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => _stepPeriod(-1),
-                          icon: const Icon(Icons.chevron_left),
-                        ),
-                        IconButton(
-                          tooltip: 'Next period',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _canStepForward
-                              ? () => _stepPeriod(1)
-                              : null,
-                          icon: const Icon(Icons.chevron_right),
-                        ),
-                      ],
-                    ),
                   SizedBox(
-                    width: controlWidth,
+                    width: timeWidth,
                     child: DropdownButtonFormField<String>(
                       isExpanded: true,
                       key: ValueKey(_selectedMonth ?? ''),
@@ -526,51 +580,165 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
                     ),
                   ),
                   SizedBox(
-                    width: controlWidth,
+                    width: timeWidth,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            isExpanded: true,
+                            initialValue: _selectedWeek ?? '',
+                            decoration: const InputDecoration(
+                              labelText: 'Week',
+                              isDense: true,
+                            ),
+                            items: [
+                              DropdownMenuItem(
+                                value: '',
+                                child: dropdownText('All weeks'),
+                              ),
+                              for (final week in _availableWeeks)
+                                DropdownMenuItem(
+                                  value: week,
+                                  child: dropdownText(_weekLabel(week)),
+                                ),
+                            ],
+                            onChanged: _selectedMonth == null
+                                ? null
+                                : _selectWeek,
+                          ),
+                        ),
+                        if (_showPeriodStepper)
+                          SizedBox(
+                            width: stepperWidth,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                IconButton(
+                                  tooltip: 'Previous period',
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 36,
+                                    height: 36,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () => _stepPeriod(-1),
+                                  icon: const Icon(Icons.chevron_left),
+                                ),
+                                IconButton(
+                                  tooltip: 'Next period',
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 36,
+                                    height: 36,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: _canStepForward
+                                      ? () => _stepPeriod(1)
+                                      : null,
+                                  icon: const Icon(Icons.chevron_right),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+              final analysisAndCropControls = Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(
+                    width: analysisWidth,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<_HeatmapParameter>(
+                            isExpanded: true,
+                            initialValue: _selectedParameter,
+                            decoration: const InputDecoration(
+                              labelText: 'Map parameter',
+                              isDense: true,
+                            ),
+                            items: [
+                              for (final parameter in _HeatmapParameter.values)
+                                DropdownMenuItem(
+                                  value: parameter,
+                                  child: dropdownText(parameter.label),
+                                ),
+                            ],
+                            onChanged: (parameter) {
+                              if (parameter != null) {
+                                setState(() => _selectedParameter = parameter);
+                              }
+                            },
+                          ),
+                        ),
+                        const SoilParameterHelpButton(),
+                      ],
+                    ),
+                  ),
+                  SizedBox(
+                    width: analysisWidth,
                     child: DropdownButtonFormField<String>(
                       isExpanded: true,
-                      initialValue: _selectedWeek ?? '',
+                      initialValue: _selectedCropId ?? '',
                       decoration: const InputDecoration(
-                        labelText: 'Week',
+                        labelText: 'Filter by Plant',
                         isDense: true,
                       ),
                       items: [
                         DropdownMenuItem(
                           value: '',
-                          child: dropdownText('All weeks'),
+                          child: dropdownText('None (General Soil Rating)'),
                         ),
-                        for (final week in _availableWeeks)
+                        for (final group in _cropGroups) ...[
                           DropdownMenuItem(
-                            value: week,
-                            child: dropdownText(_weekLabel(week)),
+                            value: '__group_${group.plantCategory}',
+                            enabled: false,
+                            child: Text(
+                              group.label,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
                           ),
+                          for (final crop in group.crops)
+                            DropdownMenuItem(
+                              value: crop.id,
+                              child: dropdownText(crop.name),
+                            ),
+                        ],
                       ],
-                      onChanged: _selectedMonth == null ? null : _selectWeek,
-                    ),
-                  ),
-                  SizedBox(
-                    width: controlWidth,
-                    child: DropdownButtonFormField<_HeatmapParameter>(
-                      isExpanded: true,
-                      initialValue: _selectedParameter,
-                      decoration: const InputDecoration(
-                        labelText: 'Map parameter',
-                        isDense: true,
-                      ),
-                      items: [
-                        for (final parameter in _HeatmapParameter.values)
-                          DropdownMenuItem(
-                            value: parameter,
-                            child: dropdownText(parameter.label),
-                          ),
-                      ],
-                      onChanged: (parameter) {
-                        if (parameter != null) {
-                          setState(() => _selectedParameter = parameter);
-                        }
+                      onChanged: (cropId) {
+                        setState(
+                          () => _selectedCropId =
+                              cropId == null || cropId.isEmpty ? null : cropId,
+                        );
                       },
                     ),
                   ),
+                  if (_cropCatalogError != null)
+                    SizedBox(
+                      width: width,
+                      child: Text(
+                        'Crop filters unavailable: $_cropCatalogError',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                ],
+              );
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  timelineControls,
+                  const SizedBox(height: 8),
+                  analysisAndCropControls,
                 ],
               );
             },
@@ -626,62 +794,185 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
   }
 
   void _showScanDetails(HeatmapScan scan) {
+    var selectedCropId = _selectedCropId ?? '';
+    Future<List<CropRanking>>? legacyRankingsFuture;
+    if (selectedCropId.isNotEmpty && scan.cropRatings.isEmpty) {
+      legacyRankingsFuture = ApiService.instance.fetchCropRankings(scan.id);
+    }
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              Row(
+      builder: (context) => StatefulBuilder(
+        builder: (context, setModalState) {
+          final selectedCrop = _cropOptionForId(selectedCropId);
+          final selectedRating = scan.cropRatings[selectedCropId];
+          final rankings = rankCropRatings(scan.cropRatings);
+          CropRanking? selectedRanking;
+          for (final ranking in rankings) {
+            if (ranking.cropId == selectedCropId) {
+              selectedRanking = ranking;
+              break;
+            }
+          }
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+              child: ListView(
+                shrinkWrap: true,
                 children: [
-                  Expanded(
-                    child: Text(
-                      'Approved scan · Grade ${scan.grade}',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          selectedCrop == null
+                              ? 'Approved scan · Grade ${scan.overallGrade ?? scan.grade}'
+                              : 'Approved scan · ${selectedCrop.name}',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Close details',
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
                   ),
-                  IconButton(
-                    tooltip: 'Close details',
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
+                  DropdownButtonFormField<String>(
+                    key: ValueKey(selectedCropId),
+                    isExpanded: true,
+                    initialValue: selectedCropId,
+                    decoration: const InputDecoration(
+                      labelText: 'Filter details by plant',
+                      isDense: true,
+                    ),
+                    items: [
+                      const DropdownMenuItem(
+                        value: '',
+                        child: Text('None (General Soil Rating)'),
+                      ),
+                      for (final group in _cropGroups) ...[
+                        DropdownMenuItem(
+                          value: '__group_${group.plantCategory}',
+                          enabled: false,
+                          child: Text(
+                            group.label,
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        for (final crop in group.crops)
+                          DropdownMenuItem(
+                            value: crop.id,
+                            child: Text(
+                              crop.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                    ],
+                    onChanged: (value) {
+                      if (value == null || value.startsWith('__group_')) {
+                        return;
+                      }
+                      setModalState(() {
+                        selectedCropId = value;
+                        if (selectedCropId.isNotEmpty &&
+                            scan.cropRatings.isEmpty) {
+                          legacyRankingsFuture ??= ApiService.instance
+                              .fetchCropRankings(scan.id);
+                        }
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  if (selectedCrop == null)
+                    Text(
+                      'Overall rating: ${_ratingLabel(scan.overallScore ?? scan.score)} · '
+                      '${scan.overallGrade ?? scan.grade}',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    )
+                  else if (selectedRating != null)
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Suitability: ${_ratingLabel(selectedRating.score)} · '
+                          'Grade ${selectedRating.grade}',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(selectedRating.summary),
+                        if (selectedRanking != null)
+                          Text(
+                            'Rank #${selectedRanking.rank} of ${rankings.length} crops',
+                          ),
+                      ],
+                    )
+                  else if (legacyRankingsFuture != null)
+                    FutureBuilder<List<CropRanking>>(
+                      future: legacyRankingsFuture,
+                      builder: (context, snapshot) {
+                        if (snapshot.hasError) {
+                          return Text(
+                            'Could not load crop rating: ${snapshot.error}',
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          );
+                        }
+                        if (!snapshot.hasData) {
+                          return const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 8),
+                            child: LinearProgressIndicator(),
+                          );
+                        }
+                        for (final ranking in snapshot.data!) {
+                          if (ranking.cropId == selectedCropId) {
+                            return Text(
+                              'Suitability: ${_ratingLabel(ranking.suitabilityScore)} · '
+                              'Grade ${ranking.grade} · Rank #${ranking.rank}',
+                            );
+                          }
+                        }
+                        return const Text('Crop rating is unavailable.');
+                      },
+                    )
+                  else
+                    const Text('Crop rating is unavailable.'),
+                  const SizedBox(height: 12),
+                  Text('pH: ${scan.ph}'),
+                  Text('EC: ${scan.ec} dS/m'),
+                  Text('Moisture: ${scan.moisture}%'),
+                  Text('Temperature: ${scan.temperature} °C'),
+                  if (scan.createdAt != null)
+                    Text('Recorded ${formatScanDateTime(scan.createdAt!)}'),
+                  if (scan.reviewedAt != null)
+                    Text('Reviewed ${formatScanDateTime(scan.reviewedAt!)}'),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Review notes',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  Text(
+                    scan.reviewNotes?.trim().isNotEmpty == true
+                        ? scan.reviewNotes!
+                        : 'No review notes were left.',
+                  ),
+                  const SizedBox(height: 16),
+                  CropRankingsButton(
+                    scanId: scan.id,
+                    cropRatings: scan.cropRatings,
                   ),
                 ],
               ),
-              Text(
-                'Rating: ${_ratingLabel(scan)}',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 12),
-              Text('pH: ${scan.ph}'),
-              Text('EC: ${scan.ec} dS/m'),
-              Text('Moisture: ${scan.moisture}%'),
-              Text('Temperature: ${scan.temperature} °C'),
-              if (scan.createdAt != null)
-                Text('Recorded ${formatScanDateTime(scan.createdAt!)}'),
-              if (scan.reviewedAt != null)
-                Text('Reviewed ${formatScanDateTime(scan.reviewedAt!)}'),
-              const SizedBox(height: 12),
-              Text(
-                'Review notes',
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-              Text(
-                scan.reviewNotes?.trim().isNotEmpty == true
-                    ? scan.reviewNotes!
-                    : 'No review notes were left.',
-              ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
 
-  String _ratingLabel(HeatmapScan scan) {
-    final score = scan.score;
+  String _ratingLabel(double? score) {
     return score == null ? 'rating unavailable' : '${formatPercent(score)}%';
   }
 }
@@ -737,13 +1028,15 @@ String _weekLabel(String key) {
 
 class _HeatmapLegend extends StatelessWidget {
   const _HeatmapLegend({
-    required this.parameter,
+    required this.label,
+    required this.unit,
     required this.ramp,
     required this.minimum,
     required this.maximum,
   });
 
-  final _HeatmapParameter parameter;
+  final String label;
+  final String unit;
   final List<Color> ramp;
   final double? minimum;
   final double? maximum;
@@ -764,10 +1057,7 @@ class _HeatmapLegend extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                parameter.label,
-                style: Theme.of(context).textTheme.labelLarge,
-              ),
+              Text(label, style: Theme.of(context).textTheme.labelLarge),
               const SizedBox(height: 5),
               Container(
                 height: 12,
@@ -781,11 +1071,11 @@ class _HeatmapLegend extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    '$minimumText ${parameter.unit}',
+                    '$minimumText $unit',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   Text(
-                    '$maximumText ${parameter.unit}',
+                    '$maximumText $unit',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],

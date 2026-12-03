@@ -1,25 +1,197 @@
 // Records returned by the SoilDex API.
 
-class CropChoice {
-  const CropChoice(this.label, this.plantKey);
+class CropOption {
+  const CropOption({
+    required this.id,
+    required this.name,
+    required this.plantCategory,
+    this.note = '',
+  });
 
-  /// Name shown in the app and saved on the scan.
-  final String label;
+  final String id;
+  final String name;
+  final String plantCategory;
+  final String note;
 
-  /// Key the soil model already understands (see CROP_TO_CATEGORY).
-  final String plantKey;
+  factory CropOption.fromJson(Map<String, dynamic> json) {
+    return CropOption(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      plantCategory: (json['plant_category'] ?? '').toString(),
+      note: (json['note'] ?? '').toString(),
+    );
+  }
 }
 
-/// Local crops whose names match the backend crop map.
-const List<CropChoice> targetCrops = <CropChoice>[
-  CropChoice('Paddy Rice', 'palay'),
-  CropChoice('Mais', 'mais'),
-  CropChoice('Cacao', 'cacao'),
-  CropChoice('Munggo', 'munggo'),
-  CropChoice('Kamatis', 'kamatis'),
-  CropChoice('Talong', 'talong'),
-  CropChoice('Kamote', 'kamote'),
-];
+class CropGroup {
+  const CropGroup({required this.plantCategory, required this.crops});
+
+  final String plantCategory;
+  final List<CropOption> crops;
+
+  String get label => switch (plantCategory) {
+    'cereal' => 'Cereals',
+    'legume' => 'Legumes',
+    'vegetable' => 'Vegetables',
+    _ => plantCategory,
+  };
+
+  factory CropGroup.fromJson(Map<String, dynamic> json) {
+    final crops = json['crops'] as List<dynamic>? ?? const [];
+    return CropGroup(
+      plantCategory: (json['plant_category'] ?? '').toString(),
+      crops: crops
+          .map((item) => CropOption.fromJson(item as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+}
+
+class CropCatalog {
+  const CropCatalog({required this.groups});
+
+  final List<CropGroup> groups;
+
+  List<CropOption> get crops => [for (final group in groups) ...group.crops];
+
+  factory CropCatalog.fromJson(Map<String, dynamic> json) {
+    final groups = json['groups'] as List<dynamic>? ?? const [];
+    return CropCatalog(
+      groups: groups
+          .map((item) => CropGroup.fromJson(item as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+}
+
+class CropRanking {
+  const CropRanking({
+    required this.rank,
+    required this.cropId,
+    required this.name,
+    required this.plantCategory,
+    required this.suitabilityScore,
+    required this.grade,
+    required this.reason,
+  });
+
+  final int rank;
+  final String cropId;
+  final String name;
+  final String plantCategory;
+  final double suitabilityScore;
+  final String grade;
+  final String reason;
+
+  String get categoryLabel => switch (plantCategory) {
+    'cereal' => 'Cereal',
+    'legume' => 'Legume',
+    'vegetable' => 'Vegetable',
+    _ => plantCategory,
+  };
+
+  factory CropRanking.fromJson(Map<String, dynamic> json) {
+    return CropRanking(
+      rank: _asInt(json['rank']),
+      cropId: (json['crop_id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      plantCategory: (json['plant_category'] ?? '').toString(),
+      suitabilityScore: _asDouble(json['suitability_score'] ?? json['score']),
+      grade: (json['grade'] ?? '').toString(),
+      reason: (json['reason'] ?? json['summary'] ?? '').toString(),
+    );
+  }
+}
+
+class CropRating {
+  const CropRating({
+    required this.cropId,
+    required this.name,
+    required this.score,
+    required this.grade,
+    required this.plantCategory,
+    required this.summary,
+  });
+
+  final String cropId;
+  final String name;
+  final double score;
+  final String grade;
+  final String plantCategory;
+  final String summary;
+
+  factory CropRating.fromJson(String cropId, Map<String, dynamic> json) {
+    return CropRating(
+      cropId: cropId,
+      name: (json['name'] ?? cropId).toString(),
+      score: _asDouble(json['score'] ?? json['suitability_score']),
+      grade: (json['grade'] ?? '').toString(),
+      plantCategory: (json['plant_category'] ?? '').toString(),
+      summary: (json['summary'] ?? json['reason'] ?? '').toString(),
+    );
+  }
+
+  CropRanking toRanking(int rank) {
+    return CropRanking(
+      rank: rank,
+      cropId: cropId,
+      name: name,
+      plantCategory: plantCategory,
+      suitabilityScore: score,
+      grade: grade,
+      reason: summary,
+    );
+  }
+}
+
+Map<String, CropRating> cropRatingsFromJson(Object? json) {
+  if (json is! Map) {
+    return const {};
+  }
+  return {
+    for (final entry in json.entries)
+      if (entry.key is String && entry.value is Map<String, dynamic>)
+        entry.key as String: CropRating.fromJson(
+          entry.key as String,
+          entry.value as Map<String, dynamic>,
+        ),
+  };
+}
+
+List<CropRanking> rankCropRatings(Map<String, CropRating> ratings) {
+  final sorted = ratings.values.toList()
+    ..sort((left, right) {
+      final scoreOrder = right.score.compareTo(left.score);
+      return scoreOrder != 0 ? scoreOrder : left.name.compareTo(right.name);
+    });
+  return [
+    for (var index = 0; index < sorted.length; index++)
+      sorted[index].toRanking(index + 1),
+  ];
+}
+
+class CropSuitability {
+  const CropSuitability({
+    required this.cropId,
+    required this.suitabilityScore,
+    required this.grade,
+    required this.reason,
+  });
+
+  final String cropId;
+  final double suitabilityScore;
+  final String grade;
+  final String reason;
+
+  factory CropSuitability.fromJson(Map<String, dynamic> json) {
+    return CropSuitability(
+      cropId: (json['crop_id'] ?? '').toString(),
+      suitabilityScore: _asDouble(json['suitability_score']),
+      grade: (json['grade'] ?? '').toString(),
+      reason: (json['reason'] ?? '').toString(),
+    );
+  }
+}
 
 class UserProfile {
   const UserProfile({
@@ -67,6 +239,101 @@ class UserProfile {
   }
 }
 
+class PageResult<T> {
+  const PageResult({
+    required this.items,
+    required this.total,
+    required this.page,
+    required this.pageSize,
+    required this.totalPages,
+    required this.hasNext,
+    required this.hasPrev,
+  });
+
+  final List<T> items;
+  final int total;
+  final int page;
+  final int pageSize;
+  final int totalPages;
+  final bool hasNext;
+  final bool hasPrev;
+
+  factory PageResult.empty({int page = 1, int pageSize = 12}) {
+    return PageResult<T>(
+      items: <T>[],
+      total: 0,
+      page: page,
+      pageSize: pageSize,
+      totalPages: 0,
+      hasNext: false,
+      hasPrev: false,
+    );
+  }
+
+  factory PageResult.fromJson(
+    Object? json, {
+    required int requestedPage,
+    required int requestedPageSize,
+    required T Function(Map<String, dynamic>) parseItem,
+  }) {
+    Map<String, dynamic> parseObject(Object? value) {
+      if (value is Map<String, dynamic>) return value;
+      if (value is Map) return Map<String, dynamic>.from(value);
+      throw const FormatException('Unexpected paginated item from the server.');
+    }
+
+    if (json is List) {
+      final allItems = json
+          .map((item) => parseItem(parseObject(item)))
+          .toList();
+      final totalPages = (allItems.length / requestedPageSize).ceil();
+      final start = (requestedPage - 1) * requestedPageSize;
+      final requestedEnd = start + requestedPageSize;
+      final end = requestedEnd < allItems.length
+          ? requestedEnd
+          : allItems.length;
+      final items = start >= allItems.length
+          ? <T>[]
+          : allItems.sublist(start, end);
+      return PageResult<T>(
+        items: items,
+        total: allItems.length,
+        page: requestedPage,
+        pageSize: requestedPageSize,
+        totalPages: totalPages,
+        hasNext: requestedPage < totalPages,
+        hasPrev: requestedPage > 1 && allItems.isNotEmpty,
+      );
+    }
+    if (json is! Map) {
+      throw const FormatException(
+        'Unexpected paginated response from the server.',
+      );
+    }
+    final response = Map<String, dynamic>.from(json);
+    final rawItems = response['items'];
+    if (rawItems is! List) {
+      throw const FormatException('Paginated response is missing its items.');
+    }
+    final total = _asInt(response['total']);
+    final page = _asInt(response['page'], fallback: requestedPage);
+    final pageSize = _asInt(response['page_size'], fallback: requestedPageSize);
+    final totalPages = _asInt(
+      response['total_pages'],
+      fallback: (total / pageSize).ceil(),
+    );
+    return PageResult<T>(
+      items: rawItems.map((item) => parseItem(parseObject(item))).toList(),
+      total: total,
+      page: page,
+      pageSize: pageSize,
+      totalPages: totalPages,
+      hasNext: response['has_next'] == true || page < totalPages,
+      hasPrev: response['has_prev'] == true || (page > 1 && total > 0),
+    );
+  }
+}
+
 class SoilScanRecord {
   const SoilScanRecord({
     required this.id,
@@ -90,6 +357,9 @@ class SoilScanRecord {
     this.longitude,
     this.reviewNotes,
     this.reviewedAt,
+    this.cropType,
+    this.plantCategory,
+    this.cropRatings = const {},
   });
 
   final int id;
@@ -113,6 +383,9 @@ class SoilScanRecord {
   final double? longitude;
   final String? reviewNotes;
   final DateTime? reviewedAt;
+  final String? cropType;
+  final String? plantCategory;
+  final Map<String, CropRating> cropRatings;
 
   bool get hasValidCoordinates {
     final latitudeValue = latitude;
@@ -153,6 +426,9 @@ class SoilScanRecord {
       longitude: longitude,
       reviewNotes: reviewNotes,
       reviewedAt: reviewedAt,
+      cropType: cropType,
+      plantCategory: plantCategory,
+      cropRatings: cropRatings,
     );
   }
 
@@ -161,9 +437,15 @@ class SoilScanRecord {
         ? json['result'] as Map<String, dynamic>
         : const <String, dynamic>{};
     final generalGrade =
-        json['general_grade'] ?? result['general_grade'] ?? result['grade'];
+        json['overall_grade'] ??
+        json['general_grade'] ??
+        result['overall_grade'] ??
+        result['general_grade'] ??
+        result['grade'];
     final generalRating =
+        json['overall_score'] ??
         json['general_rating_percent'] ??
+        result['overall_score'] ??
         result['general_rating_percent'] ??
         result['rating_percent'];
     final cropGrade =
@@ -172,12 +454,18 @@ class SoilScanRecord {
         json['crop_relative_percent'] ??
         result['rating_percent'] ??
         generalRating;
+    final cropType = json['crop_type']?.toString();
+    final plant = json['plant'] ?? result['plant'];
+    final cropName =
+        json['crop_name'] ??
+        (cropType == 'soil_only'
+            ? 'No Plant — Soil Analysis Only'
+            : plant ?? cropType ?? '');
 
     return SoilScanRecord(
       id: _asInt(json['id']),
       userId: _asInt(json['user_id']),
-      cropName: (json['crop_name'] ?? json['plant'] ?? result['plant'] ?? '')
-          .toString(),
+      cropName: cropName.toString(),
       ph: _asDouble(json['ph']),
       ec: _asDouble(json['ec']),
       moisture: _asDouble(json['moisture']),
@@ -202,6 +490,9 @@ class SoilScanRecord {
       longitude: _asNullableDouble(json['longitude']),
       reviewNotes: json['review_notes']?.toString(),
       reviewedAt: _asDate(json['reviewed_at']),
+      cropType: cropType,
+      plantCategory: json['plant_category']?.toString(),
+      cropRatings: cropRatingsFromJson(json['crop_ratings']),
     );
   }
 }
@@ -376,6 +667,12 @@ class HeatmapScan {
     this.score,
     this.reviewedAt,
     this.reviewNotes,
+    this.overallGrade,
+    this.overallScore,
+    this.cropType,
+    this.plantCategory,
+    this.cropSuitability,
+    this.cropRatings = const {},
   });
 
   final int id;
@@ -390,6 +687,12 @@ class HeatmapScan {
   final DateTime? createdAt;
   final DateTime? reviewedAt;
   final String? reviewNotes;
+  final String? overallGrade;
+  final double? overallScore;
+  final String? cropType;
+  final String? plantCategory;
+  final CropSuitability? cropSuitability;
+  final Map<String, CropRating> cropRatings;
 
   factory HeatmapScan.fromJson(Map<String, dynamic> json) {
     return HeatmapScan(
@@ -405,6 +708,16 @@ class HeatmapScan {
       createdAt: _asDate(json['created_at']),
       reviewedAt: _asDate(json['reviewed_at']),
       reviewNotes: json['review_notes']?.toString(),
+      overallGrade: json['overall_grade']?.toString(),
+      overallScore: _asNullableDouble(json['overall_score']),
+      cropType: json['crop_type']?.toString(),
+      plantCategory: json['plant_category']?.toString(),
+      cropSuitability: json['crop_suitability'] is Map<String, dynamic>
+          ? CropSuitability.fromJson(
+              json['crop_suitability'] as Map<String, dynamic>,
+            )
+          : null,
+      cropRatings: cropRatingsFromJson(json['crop_ratings']),
     );
   }
 }
@@ -474,14 +787,14 @@ class AdminOverview {
   }
 }
 
-int _asInt(Object? value) {
+int _asInt(Object? value, {int fallback = 0}) {
   if (value is int) {
     return value;
   }
   if (value is num) {
     return value.toInt();
   }
-  return int.tryParse(value?.toString() ?? '') ?? 0;
+  return int.tryParse(value?.toString() ?? '') ?? fallback;
 }
 
 int? _asNullableInt(Object? value) {

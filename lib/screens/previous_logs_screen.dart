@@ -4,6 +4,7 @@ import '../models/mock_data.dart' show SoilScan;
 import '../models/soil_models.dart';
 import '../services/api_service.dart';
 import '../widgets/soil_widgets.dart';
+import '../widgets/crop_rankings_button.dart';
 import 'report_issue_dialog.dart';
 import 'report_screen.dart';
 
@@ -152,6 +153,8 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
                                 MaterialPageRoute<void>(
                                   builder: (context) => ReportScreen(
                                     scan: SoilScan(
+                                      scanId: scan.id,
+                                      cropId: scan.cropType,
                                       cropName: scan.cropName,
                                       scannedAt: scan.createdAt,
                                       ph: scan.ph,
@@ -162,11 +165,22 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
                                       generalGrade: scan.generalGrade,
                                       cropRelativeGrade: scan.cropRelativeGrade,
                                       remediationTip: scan.remediationTip,
+                                      cropRatings: scan.cropRatings,
                                     ),
                                   ),
                                 ),
                               );
                             },
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: CropRankingsButton(
+                                scanId: scan.id,
+                                cropRatings: scan.cropRatings,
+                              ),
+                            ),
                           ),
                           if (scan.status == 'rejected' ||
                               (scan.status == 'approved' &&

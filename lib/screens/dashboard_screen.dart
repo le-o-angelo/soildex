@@ -46,15 +46,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final user = ApiService.instance.currentUser;
       final scanFuture = ApiService.instance.fetchScans();
       final pendingFuture = user?.role == 'expert' || user?.role == 'admin'
-          ? ApiService.instance.fetchPendingReviews()
-          : Future.value(const <SoilScanRecord>[]);
-      final results = await Future.wait([scanFuture, pendingFuture]);
+          ? ApiService.instance.fetchPendingReviews(pageSize: 1)
+          : Future.value(PageResult<SoilScanRecord>.empty(pageSize: 1));
+      final results = await Future.wait<Object>([scanFuture, pendingFuture]);
       if (!mounted) {
         return;
       }
       setState(() {
-        _scans = results[0];
-        _pendingReviewCount = results[1].length;
+        _scans = results[0] as List<SoilScanRecord>;
+        _pendingReviewCount = (results[1] as PageResult<SoilScanRecord>).total;
         _loading = false;
       });
     } catch (error) {
@@ -412,6 +412,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                     label: 'Latest soil grade',
                                     value: _loading ? '…' : latestGrade,
                                     icon: Icons.grade_outlined,
+                                    showParameterHelp: true,
                                   ),
                                   _SummaryCard(
                                     width: cardWidth,
@@ -800,6 +801,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     label: 'Latest soil grade',
                     value: _loading ? '…' : latestGrade,
                     icon: Icons.grade_outlined,
+                    showParameterHelp: true,
                   ),
                   _SummaryCard(
                     width: double.infinity,
@@ -897,12 +899,14 @@ class _SummaryCard extends StatelessWidget {
     required this.label,
     required this.value,
     required this.icon,
+    this.showParameterHelp = false,
   });
 
   final double width;
   final String label;
   final String value;
   final IconData icon;
+  final bool showParameterHelp;
 
   @override
   Widget build(BuildContext context) {
@@ -916,7 +920,12 @@ class _SummaryCard extends StatelessWidget {
             children: [
               Icon(icon),
               const SizedBox(height: 8),
-              Text(label),
+              Row(
+                children: [
+                  Expanded(child: Text(label)),
+                  if (showParameterHelp) const SoilParameterHelpButton(),
+                ],
+              ),
               const SizedBox(height: 4),
               Text(value, style: Theme.of(context).textTheme.headlineSmall),
             ],

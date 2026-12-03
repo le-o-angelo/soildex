@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../models/mock_data.dart';
+import '../models/soil_models.dart' show CropRating;
 import 'dashboard_screen.dart';
+import '../widgets/crop_rankings_button.dart';
 
 /// Shows one finished scan: numbers, grades, texture, and advice.
 class ReportScreen extends StatelessWidget {
@@ -83,23 +85,29 @@ class ReportScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: _GradeCard(
-                      label: 'General Grade',
-                      value: scan.generalGrade,
+              if (scan.cropId == 'soil_only')
+                _GradeCard(
+                  label: 'General Soil Rating',
+                  value: scan.generalGrade,
+                )
+              else
+                Row(
+                  children: [
+                    Expanded(
+                      child: _GradeCard(
+                        label: 'General Grade',
+                        value: scan.generalGrade,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _GradeCard(
-                      label: 'Crop-Relative Grade',
-                      value: scan.cropRelativeGrade,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _GradeCard(
+                        label: 'Crop-Relative Grade',
+                        value: scan.cropRelativeGrade,
+                      ),
                     ),
-                  ),
-                ],
-              ),
+                  ],
+                ),
               const SizedBox(height: 12),
               Card(
                 child: ListTile(
@@ -113,6 +121,21 @@ class ReportScreen extends StatelessWidget {
                   subtitle: Text(scan.remediationTip),
                 ),
               ),
+              if (scan.cropRatings.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                _CropRatingSelector(
+                  ratings: scan.cropRatings,
+                  initialCropId: scan.cropId,
+                ),
+              ],
+              if (scan.scanId case final scanId?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: CropRankingsButton(
+                    scanId: scanId,
+                    cropRatings: scan.cropRatings,
+                  ),
+                ),
               const SizedBox(height: 24),
               ElevatedButton(
                 onPressed: () => _backToDashboard(context),
@@ -120,6 +143,107 @@ class ReportScreen extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CropRatingSelector extends StatefulWidget {
+  const _CropRatingSelector({
+    required this.ratings,
+    required this.initialCropId,
+  });
+
+  final Map<String, CropRating> ratings;
+  final String? initialCropId;
+
+  @override
+  State<_CropRatingSelector> createState() => _CropRatingSelectorState();
+}
+
+class _CropRatingSelectorState extends State<_CropRatingSelector> {
+  late String _selectedCropId;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedCropId = widget.ratings.containsKey(widget.initialCropId)
+        ? widget.initialCropId!
+        : '';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selectedRating = widget.ratings[_selectedCropId];
+    const categories = {
+      'cereal': 'Cereals',
+      'legume': 'Legumes',
+      'vegetable': 'Vegetables',
+    };
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Compare a crop for this soil',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String>(
+              isExpanded: true,
+              initialValue: _selectedCropId,
+              decoration: const InputDecoration(
+                labelText: 'Crop suitability',
+                isDense: true,
+              ),
+              items: [
+                const DropdownMenuItem(
+                  value: '',
+                  child: Text('Overall soil rating'),
+                ),
+                for (final entry in categories.entries) ...[
+                  DropdownMenuItem(
+                    value: '__group_${entry.key}',
+                    enabled: false,
+                    child: Text(
+                      entry.value,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  for (final rating in widget.ratings.values.where(
+                    (item) => item.plantCategory == entry.key,
+                  ))
+                    DropdownMenuItem(
+                      value: rating.cropId,
+                      child: Text(
+                        rating.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+              ],
+              onChanged: (value) {
+                if (value != null && !value.startsWith('__group_')) {
+                  setState(() => _selectedCropId = value);
+                }
+              },
+            ),
+            if (selectedRating != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                '${selectedRating.score.toStringAsFixed(1)}% · '
+                'Grade ${selectedRating.grade}',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 4),
+              Text(selectedRating.summary),
+            ],
+          ],
         ),
       ),
     );

@@ -1,4 +1,5 @@
 import calendar
+import math
 import os
 import re
 from contextlib import asynccontextmanager
@@ -6,26 +7,40 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import AsyncGenerator, Literal, Optional
 
 import jwt
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from geoalchemy2.elements import WKTElement
 import joblib
 import pandas as pd
 from passlib.context import CryptContext
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from audit import write_audit_log
-from db import Base, SessionLocal, engine, get_db
+from crops import (
+    CROP_CATALOG,
+    Crop,
+    crop_catalog_response,
+    crop_environment_score,
+    crop_suitability_reason,
+    crop_suitability_grade,
+    general_soil_score,
+    resolve_crop,
+    score_to_grade,
+)
+from db import Base, SessionLocal, engine, ensure_soil_scan_crop_columns, get_db
 from models import AuditLog, IssueReport, Notification, SoilScan, User
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     get_jwt_secret()
     Base.metadata.create_all(bind=engine)
+    ensure_soil_scan_crop_columns()
+    with SessionLocal() as db:
+        backfill_scan_crop_ratings(db)
     seed_default_admin()
     yield
 
@@ -38,6 +53,11 @@ bearer_scheme = HTTPBearer(auto_error=False)
 @app.get("/")
 def health_check():
     return {"status": "ok", "service": "SoilDex API"}
+
+
+@app.get("/crops")
+def get_crops():
+    return crop_catalog_response()
 
 
 # Allow your Flutter Web/Mobile app to connect without browser security blocks
@@ -131,7 +151,10 @@ class SoilInput(BaseModel):
     moisture: float
     ec: float
     temperature: float
-    plant: Optional[str] = None  # Optional! Leave empty/null for general rating
+    plant: Optional[str] = Field(
+        default=None,
+        validation_alias=AliasChoices("plant", "crop_type", "plant_type"),
+    )
     latitude: Optional[float] = Field(default=None, ge=-90, le=90)
     longitude: Optional[float] = Field(default=None, ge=-180, le=180)
     submit_for_review: bool = False
@@ -253,6 +276,15 @@ def user_response(user: User) -> dict:
 
 
 def scan_response(scan: SoilScan) -> dict:
+    result = scan.result or {}
+    overall_score = result.get(
+        "overall_score",
+        result.get("general_rating_percent", result.get("rating_percent")),
+    )
+    overall_grade = result.get(
+        "overall_grade", result.get("general_grade", result.get("grade"))
+    )
+    crop = resolve_crop(scan.plant or scan.crop_type)
     return {
         "id": scan.id,
         "user_id": scan.user_id,
@@ -261,13 +293,21 @@ def scan_response(scan: SoilScan) -> dict:
         "ec": scan.ec,
         "temperature": scan.temperature,
         "plant": scan.plant,
+        "crop_type": scan.crop_type
+        or (crop.id if crop else ("soil_only" if not scan.plant else scan.plant)),
+        "plant_category": scan.plant_category
+        or (crop.plant_category if crop else None)
+        or result.get("plant_category", result.get("category_used")),
+        "overall_score": overall_score,
+        "overall_grade": overall_grade,
         "latitude": scan.latitude,
         "longitude": scan.longitude,
         "submission_status": scan.submission_status,
         "reviewed_by": scan.reviewed_by,
         "reviewed_at": scan.reviewed_at,
         "review_notes": scan.review_notes,
-        "result": scan.result,
+        "crop_ratings": scan.crop_ratings or {},
+        "result": result,
         "created_at": scan.created_at,
     }
 
@@ -344,6 +384,40 @@ def issue_response(issue: IssueReport) -> dict:
     }
 
 
+def _wants_paginated_response(
+    request: Request, filters: tuple[Optional[str], ...] = ()
+) -> bool:
+    return (
+        "page" in request.query_params
+        or "page_size" in request.query_params
+        or any(value is not None for value in filters)
+    )
+
+
+def _paginate_query(
+    db: Session,
+    query,
+    count_query,
+    *,
+    page: int,
+    page_size: int,
+) -> tuple[list, dict]:
+    total = int(db.scalar(count_query) or 0)
+    total_pages = (total + page_size - 1) // page_size
+    current_page = min(page, max(total_pages, 1))
+    items = db.scalars(
+        query.offset((current_page - 1) * page_size).limit(page_size)
+    ).all()
+    return items, {
+        "total": total,
+        "page": current_page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "has_next": current_page < total_pages,
+        "has_prev": current_page > 1,
+    }
+
+
 def recalculate_scan_result(scan: SoilScan) -> None:
     data = SoilInput(
         ph=scan.ph,
@@ -352,31 +426,69 @@ def recalculate_scan_result(scan: SoilScan) -> None:
         temperature=scan.temperature,
         plant=scan.plant,
     )
-    category_scores = {
-        category: predict_for_category(data, category)
-        for category in ("cereal", "legume", "vegetable")
-    }
-    general_score = round(sum(category_scores.values()) / len(category_scores), 1)
-    category = scan.result.get("category_used")
-    if category not in category_scores and scan.plant:
-        category = CROP_TO_CATEGORY.get(scan.plant.lower())
-    score = category_scores.get(category, general_score)
-    grade = score_to_grade(score)
+    category_scores = _predict_category_scores(
+        scan.ph,
+        scan.ec,
+        scan.moisture,
+        scan.temperature,
+        ("cereal", "legume", "vegetable"),
+    )
+    scan.crop_ratings = _build_crop_ratings(
+        scan.ph, scan.ec, scan.moisture, scan.temperature, category_scores
+    )
+    general_score = general_soil_score(
+        scan.ph, scan.ec, scan.moisture, scan.temperature
+    )
+    crop = resolve_crop(scan.crop_type or scan.plant)
+    category = (
+        scan.plant_category
+        or (crop.plant_category if crop else None)
+        or (CROP_TO_CATEGORY.get(scan.plant.casefold()) if scan.plant else None)
+    )
+    is_soil_only = (scan.crop_type or "").casefold() == "soil_only" or (
+        scan.plant or ""
+    ).casefold() == "soil_only"
+    stored_crop_type = scan.crop_type
+    if is_soil_only:
+        stored_crop_type = "soil_only"
+    elif crop is not None:
+        stored_crop_type = crop.id
+    elif scan.plant:
+        stored_crop_type = scan.crop_type or re.sub(
+            r"[^a-z0-9]+", "_", scan.plant.casefold()
+        ).strip("_")
+    scan.crop_type = stored_crop_type
+    scan.plant_category = None if is_soil_only else category
+    if crop is not None and not is_soil_only:
+        score = scan.crop_ratings[crop.id]["score"]
+        grade = scan.crop_ratings[crop.id]["grade"]
+    else:
+        score = category_scores.get(category, general_score)
+        grade = score_to_grade(score)
     general_grade = score_to_grade(general_score)
     result = dict(scan.result)
     result.update(
         {
             "rating_percent": score,
             "grade": grade,
+            "overall_score": general_score,
+            "overall_grade": general_grade,
             "general_rating_percent": general_score,
             "general_grade": general_grade,
+            "crop_type": stored_crop_type,
+            "plant_category": None if is_soil_only else category,
+            "suitability_reason": (
+                scan.crop_ratings[crop.id]["summary"]
+                if crop is not None and not is_soil_only
+                else None
+            ),
             "status": (
                 "Optimal" if score >= 75 else ("Moderate" if score >= 50 else "Poor")
             ),
             "remediation_tip": build_remediation_tip(data),
         }
     )
-    if result.get("mode") == "general":
+    if is_soil_only or result.get("mode") == "general":
         result["rating_percent"] = general_score
         result["grade"] = general_grade
         result["status"] = (
@@ -681,18 +793,59 @@ def create_issue_report(
 
 @app.get("/issues")
 def get_issue_reports(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=15, ge=1, le=100),
+    search: Optional[str] = Query(default=None, min_length=1, max_length=100),
+    status_filter: Optional[Literal["open", "resolved"]] = Query(
+        default=None, alias="status"
+    ),
+    category: Optional[str] = Query(default=None, min_length=1, max_length=80),
     db: Session = Depends(get_db),
     _: User = Depends(get_expert_user),
 ):
-    issues = db.scalars(
+    query = (
         select(IssueReport)
+        .join(User, User.id == IssueReport.reporter_id)
         .options(
             selectinload(IssueReport.reporter),
             selectinload(IssueReport.scan),
             selectinload(IssueReport.resolver),
         )
-        .order_by(IssueReport.created_at.desc(), IssueReport.id.desc())
-    ).all()
+    )
+    count_query = select(func.count(IssueReport.id)).join(
+        User, User.id == IssueReport.reporter_id
+    )
+    filters = []
+    if status_filter is not None:
+        filters.append(IssueReport.status == status_filter)
+    if category is not None:
+        filters.append(IssueReport.category == category)
+    search_term = search.strip() if search else ""
+    if search_term:
+        pattern = f"%{search_term}%"
+        filters.append(
+            or_(
+                IssueReport.category.ilike(pattern),
+                IssueReport.description.ilike(pattern),
+                User.username.ilike(pattern),
+                User.email.ilike(pattern),
+            )
+        )
+    if filters:
+        query = query.where(*filters)
+        count_query = count_query.where(*filters)
+    ordered_query = query.order_by(
+        IssueReport.created_at.desc(), IssueReport.id.desc()
+    )
+    if _wants_paginated_response(
+        request, (search_term or None, status_filter, category)
+    ):
+        issues, metadata = _paginate_query(
+            db, ordered_query, count_query, page=page, page_size=page_size
+        )
+        return {**metadata, "items": [issue_response(issue) for issue in issues]}
+    issues = db.scalars(ordered_query).all()
     return [issue_response(issue) for issue in issues]
 
 
@@ -738,28 +891,167 @@ def resolve_issue_report(
 
 
 def predict_for_category(data: SoilInput, category: str) -> float:
-    row = pd.DataFrame([{
-        "soil_ph": data.ph,
-        "soil_moisture_pct": data.moisture,
-        "salinity_ec": data.ec,
-        "soil_temp_c": data.temperature,
-        "plant_category_cereal": 1 if category == "cereal" else 0,
-        "plant_category_legume": 1 if category == "legume" else 0,
-        "plant_category_vegetable": 1 if category == "vegetable" else 0,
-    }])[feature_columns]
-    score = float(model.predict(row)[0])
-    return round(score * 100, 1)  # Convert 0.0-1.0 to 0-100%
+    return _predict_sensor_values(
+        data.ph, data.ec, data.moisture, data.temperature, category
+    )
 
 
-def score_to_grade(score: float) -> str:
-    if score >= 85:
-        return "A"
-    elif score >= 70:
-        return "B"
-    elif score >= 50:
-        return "C"
-    else:
-        return "D"
+def _predict_sensor_values(
+    ph: float, ec: float, moisture: float, temperature: float, category: str
+) -> float:
+    return _predict_category_scores(
+        ph, ec, moisture, temperature, (category,)
+    )[category]
+
+
+def _predict_category_scores(
+    ph: float,
+    ec: float,
+    moisture: float,
+    temperature: float,
+    categories: tuple[str, ...],
+) -> dict[str, float]:
+    rows = pd.DataFrame(
+        [
+            {
+                "soil_ph": ph,
+                "soil_moisture_pct": moisture,
+                "salinity_ec": ec,
+                "soil_temp_c": temperature,
+                "plant_category_cereal": 1 if category == "cereal" else 0,
+                "plant_category_legume": 1 if category == "legume" else 0,
+                "plant_category_vegetable": (
+                    1 if category == "vegetable" else 0
+                ),
+            }
+            for category in categories
+        ]
+    )[feature_columns]
+    predictions = model.predict(rows)
+    return {
+        category: round(
+            max(0.0, min(1.0, float(prediction))) * 100,
+            1,
+        )
+        for category, prediction in zip(categories, predictions)
+    }
+
+
+def evaluate_crop_suitability(
+    ph: float, ec: float, moisture: float, temperature: float, crop_id: str
+) -> dict:
+    crop = resolve_crop(crop_id)
+    if crop is None:
+        raise ValueError(f"Unknown crop identifier: {crop_id}")
+    model_score = _predict_sensor_values(
+        ph, ec, moisture, temperature, crop.plant_category
+    )
+    score = _score_crop_conditions(
+        ph, ec, moisture, temperature, crop, model_score
+    )
+    return {
+        "score": score,
+        "grade": crop_suitability_grade(score),
+        "reason": crop_suitability_reason(ph, ec, moisture, temperature, crop),
+    }
+
+
+_WET_TOLERANT_CROP_IDS = {"palay", "kangkong"}
+_SALINITY_SENSITIVE_CROP_IDS = {
+    crop.id for crop in CROP_CATALOG
+} - _WET_TOLERANT_CROP_IDS
+
+
+def _score_crop_conditions(
+    ph: float,
+    ec: float,
+    moisture: float,
+    temperature: float,
+    crop: Crop,
+    model_score: float,
+) -> float:
+    environment_score = crop_environment_score(
+        ph, ec, moisture, temperature, crop
+    )
+    score = model_score * 0.30 + environment_score * 0.70
+    # Cap severe drought, waterlogging, and salinity so stress is visible.
+    if crop.id in _WET_TOLERANT_CROP_IDS and moisture < 25:
+        score = min(score, 44.9)
+    elif crop.id not in _WET_TOLERANT_CROP_IDS and moisture > 55:
+        score = min(score, 44.9)
+    if ec > 2.0 and crop.id in _SALINITY_SENSITIVE_CROP_IDS:
+        score = min(score, 44.9)
+    return round(max(0.0, min(100.0, score)), 1)
+
+
+def _build_crop_ratings(
+    ph: float,
+    ec: float,
+    moisture: float,
+    temperature: float,
+    category_scores: dict[str, float],
+) -> dict[str, dict]:
+    ratings = {}
+    for crop in CROP_CATALOG:
+        score = _score_crop_conditions(
+            ph,
+            ec,
+            moisture,
+            temperature,
+            crop,
+            category_scores[crop.plant_category],
+        )
+        ratings[crop.id] = {
+            "name": crop.name,
+            "score": score,
+            "grade": crop_suitability_grade(score),
+            "plant_category": crop.plant_category,
+            "summary": crop_suitability_reason(
+                ph, ec, moisture, temperature, crop
+            ),
+        }
+    return ratings
+
+
+def build_crop_ratings(
+    ph: float, ec: float, moisture: float, temperature: float
+) -> dict[str, dict]:
+    category_scores = _predict_category_scores(
+        ph,
+        ec,
+        moisture,
+        temperature,
+        ("cereal", "legume", "vegetable"),
+    )
+    return _build_crop_ratings(
+        ph, ec, moisture, temperature, category_scores
+    )
+
+
+def ensure_scan_crop_ratings(scan: SoilScan) -> bool:
+    required_crop_ids = {crop.id for crop in CROP_CATALOG}
+    if (
+        isinstance(scan.crop_ratings, dict)
+        and required_crop_ids.issubset(scan.crop_ratings)
+    ):
+        return False
+    scan.crop_ratings = build_crop_ratings(
+        scan.ph, scan.ec, scan.moisture, scan.temperature
+    )
+    return True
+
+
+def backfill_scan_crop_ratings(db: Session) -> int:
+    missing_scans = db.scalars(
+        select(SoilScan).where(SoilScan.crop_ratings.is_(None))
+    ).yield_per(100)
+    count = 0
+    for scan in missing_scans:
+        ensure_scan_crop_ratings(scan)
+        count += 1
+    if count:
+        db.commit()
+    return count
 
 
 def build_remediation_tip(data: SoilInput) -> str:
@@ -803,51 +1095,83 @@ def rate_soil(
             detail="Latitude and longitude are required to submit for review",
         )
 
-    category_scores = {
-        cat: predict_for_category(data, cat)
-        for cat in ["cereal", "legume", "vegetable"]
-    }
-    general_score = round(sum(category_scores.values()) / len(category_scores), 1)
+    requested_plant = data.plant.strip() if data.plant else ""
+    is_soil_only = not requested_plant or requested_plant.casefold() == "soil_only"
+    crop = resolve_crop(None if is_soil_only else requested_plant)
+    category = (
+        crop.plant_category
+        if crop is not None
+        else CROP_TO_CATEGORY.get(requested_plant.casefold())
+    )
+    if not is_soil_only and category is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"Unknown crop '{requested_plant}'. Choose a crop from GET /crops "
+                "or a previously supported crop name."
+            ),
+        )
+
+    category_scores = _predict_category_scores(
+        data.ph,
+        data.ec,
+        data.moisture,
+        data.temperature,
+        ("cereal", "legume", "vegetable"),
+    )
+    crop_ratings = _build_crop_ratings(
+        data.ph, data.ec, data.moisture, data.temperature, category_scores
+    )
+    general_score = general_soil_score(
+        data.ph, data.ec, data.moisture, data.temperature
+    )
     general_grade = score_to_grade(general_score)
     tip = build_remediation_tip(data)
 
-    # MODE 1: User selected a specific plant
-    if data.plant and data.plant.strip():
-        clean_plant = data.plant.strip().lower()
-        category = CROP_TO_CATEGORY.get(clean_plant)
-
-        if not category:
-            return {
-                "error": (
-                    f"Unknown plant '{data.plant}'. Supported:"
-                    f" {list(CROP_TO_CATEGORY.keys())}"
-                )
+    if not is_soil_only:
+        score_data = (
+            crop_ratings[crop.id]
+            if crop is not None
+            else {
+                "score": category_scores[category],
+                "grade": score_to_grade(category_scores[category]),
             }
-
-        score = category_scores[category]
-
+        )
+        crop_type = crop.id if crop is not None else requested_plant.casefold()
         result = {
             "mode": "plant_specific",
-            "plant": data.plant,
+            "plant": requested_plant,
+            "crop_type": crop_type,
             "category_used": category,
-            "rating_percent": score,
-            "grade": score_to_grade(score),
+            "plant_category": category,
+            "rating_percent": score_data["score"],
+            "grade": score_data["grade"],
+            "overall_score": general_score,
+            "overall_grade": general_grade,
             "general_rating_percent": general_score,
             "general_grade": general_grade,
+            **(
+                {"suitability_reason": score_data["summary"]}
+                if crop
+                else {}
+            ),
             "status": (
                 "Optimal"
-                if score >= 75
-                else ("Moderate" if score >= 50 else "Poor")
+                if score_data["score"] >= 75
+                else ("Moderate" if score_data["score"] >= 50 else "Poor")
             ),
             "remediation_tip": tip,
         }
     else:
-        # MODE 2: General soil quality (no plant chosen)
         best_category = max(category_scores, key=category_scores.get)
         result = {
             "mode": "general",
+            "crop_type": "soil_only",
+            "plant_category": None,
             "rating_percent": general_score,
             "grade": general_grade,
+            "overall_score": general_score,
+            "overall_grade": general_grade,
             "general_rating_percent": general_score,
             "general_grade": general_grade,
             "best_suited_for": best_category,
@@ -866,7 +1190,10 @@ def rate_soil(
         moisture=data.moisture,
         ec=data.ec,
         temperature=data.temperature,
-        plant=data.plant.strip() if data.plant and data.plant.strip() else None,
+        plant=requested_plant if not is_soil_only else None,
+        crop_type=result["crop_type"],
+        plant_category=category if not is_soil_only else None,
+        crop_ratings=crop_ratings,
         latitude=data.latitude,
         longitude=data.longitude,
         location=(
@@ -894,6 +1221,8 @@ def rate_soil(
             "moisture": scan.moisture,
             "temperature": scan.temperature,
             "plant": scan.plant,
+            "crop_type": scan.crop_type,
+            "plant_category": scan.plant_category,
             "latitude": scan.latitude,
             "longitude": scan.longitude,
         },
@@ -909,7 +1238,7 @@ def rate_soil(
         )
     db.commit()
     db.refresh(scan)
-    return {**result, "scan_id": scan.id}
+    return {**result, "scan_id": scan.id, "crop_ratings": crop_ratings}
 
 
 @app.get("/scans")
@@ -926,6 +1255,74 @@ def get_scans(
     if scope != "all":
         statement = statement.where(SoilScan.user_id == user.id)
     return [scan_response(scan) for scan in db.scalars(statement).all()]
+
+
+def rank_crops_for_scan(scan: SoilScan) -> list[dict]:
+    ensure_scan_crop_ratings(scan)
+    ranked = []
+    for crop in CROP_CATALOG:
+        rating = scan.crop_ratings[crop.id]
+        ranked.append(
+            {
+                "crop_id": crop.id,
+                "name": crop.name,
+                "plant_category": crop.plant_category,
+                "suitability_score": rating["score"],
+                "grade": rating["grade"],
+                "reason": rating["summary"],
+            }
+        )
+    ranked.sort(key=lambda item: -item["suitability_score"])
+    return [{**item, "rank": rank} for rank, item in enumerate(ranked, start=1)]
+
+
+def _is_cabadbaran_heatmap_scan(scan: SoilScan) -> bool:
+    if (
+        scan.submission_status != "approved"
+        or scan.location is None
+        or scan.latitude is None
+        or scan.longitude is None
+        or not -90 <= scan.latitude <= 90
+        or not -180 <= scan.longitude <= 180
+    ):
+        return False
+    latitude = math.radians(scan.latitude)
+    center_latitude = math.radians(9.1228)
+    latitude_delta = latitude - center_latitude
+    longitude_delta = math.radians(scan.longitude - 125.5347)
+    haversine = (
+        math.sin(latitude_delta / 2) ** 2
+        + math.cos(latitude)
+        * math.cos(center_latitude)
+        * math.sin(longitude_delta / 2) ** 2
+    )
+    distance_meters = 6_371_000 * 2 * math.asin(math.sqrt(haversine))
+    return distance_meters <= 25_000
+
+
+@app.get("/scans/{scan_id}/crop-rankings")
+def get_scan_crop_rankings(
+    scan_id: int,
+    db: Session = Depends(get_db),
+    user: Optional[User] = Depends(get_optional_current_user),
+):
+    scan = db.get(SoilScan, scan_id)
+    if scan is None:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    is_owner_or_admin = user is not None and (
+        scan.user_id == user.id or user.role == "admin"
+    )
+    if not is_owner_or_admin and not _is_cabadbaran_heatmap_scan(scan):
+        raise HTTPException(status_code=404, detail="Scan not found")
+    ratings_were_missing = ensure_scan_crop_ratings(scan)
+    rankings = rank_crops_for_scan(scan)
+    if ratings_were_missing:
+        db.commit()
+    return {
+        "scan_id": scan.id,
+        "crop_ratings": scan.crop_ratings,
+        "rankings": rankings,
+    }
 
 
 @app.patch("/scans/{scan_id}/submit-for-review")
@@ -979,6 +1376,7 @@ def submit_scan_for_review(
             ),
         )
 
+    ensure_scan_crop_ratings(scan)
     scan.submission_status = "pending_review"
     write_audit_log(
         db,
@@ -1032,12 +1430,35 @@ def admin_overview(
 
 @app.get("/admin/users")
 def admin_users(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=15, ge=1, le=100),
+    search: Optional[str] = Query(default=None, min_length=1, max_length=100),
+    role: Optional[Literal["user", "expert", "admin"]] = None,
     db: Session = Depends(get_db),
     _: User = Depends(get_admin_user),
 ):
-    users = db.scalars(
-        select(User).order_by(User.created_at.desc(), User.id.desc())
-    ).all()
+    query = select(User)
+    count_query = select(func.count(User.id))
+    filters = []
+    search_term = search.strip() if search else ""
+    if search_term:
+        pattern = f"%{search_term}%"
+        filters.append(
+            or_(User.username.ilike(pattern), User.email.ilike(pattern))
+        )
+    if role is not None:
+        filters.append(User.role == role)
+    if filters:
+        query = query.where(*filters)
+        count_query = count_query.where(*filters)
+    ordered_query = query.order_by(User.created_at.desc(), User.id.desc())
+    if _wants_paginated_response(request, (search_term or None, role)):
+        users, metadata = _paginate_query(
+            db, ordered_query, count_query, page=page, page_size=page_size
+        )
+        return {**metadata, "items": [user_response(user) for user in users]}
+    users = db.scalars(ordered_query).all()
     return [user_response(user) for user in users]
 
 
@@ -1094,51 +1515,127 @@ def update_user_role(
 
 @app.get("/admin/scans")
 def admin_scans(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=15, ge=1, le=100),
+    search: Optional[str] = Query(default=None, min_length=1, max_length=100),
+    status_filter: Optional[
+        Literal["personal_only", "pending_review", "approved", "rejected"]
+    ] = Query(default=None, alias="status"),
     db: Session = Depends(get_db),
     _: User = Depends(get_admin_user),
 ):
-    scans = db.scalars(
+    query = (
         select(SoilScan)
+        .outerjoin(User, SoilScan.user_id == User.id)
         .options(selectinload(SoilScan.user), selectinload(SoilScan.reviewer))
-        .order_by(SoilScan.created_at.desc(), SoilScan.id.desc())
-    ).all()
-    return [
-        {
-            **scan_response(scan),
-            "submitter_username": scan.user.username if scan.user else None,
-            "submitter_email": scan.user.email if scan.user else None,
-            "reviewer_username": scan.reviewer.username if scan.reviewer else None,
-            "reviewer_email": scan.reviewer.email if scan.reviewer else None,
-        }
-        for scan in scans
-    ]
+    )
+    count_query = select(func.count(SoilScan.id)).outerjoin(
+        User, SoilScan.user_id == User.id
+    )
+    filters = []
+    search_term = search.strip() if search else ""
+    if search_term:
+        pattern = f"%{search_term}%"
+        filters.append(
+            or_(
+                SoilScan.plant.ilike(pattern),
+                SoilScan.crop_type.ilike(pattern),
+                User.username.ilike(pattern),
+                User.email.ilike(pattern),
+            )
+        )
+    if status_filter is not None:
+        filters.append(SoilScan.submission_status == status_filter)
+    if filters:
+        query = query.where(*filters)
+        count_query = count_query.where(*filters)
+    ordered_query = query.order_by(SoilScan.created_at.desc(), SoilScan.id.desc())
+
+    def serialize(scans: list[SoilScan]) -> list[dict]:
+        return [
+            {
+                **scan_response(scan),
+                "submitter_username": scan.user.username if scan.user else None,
+                "submitter_email": scan.user.email if scan.user else None,
+                "reviewer_username": (
+                    scan.reviewer.username if scan.reviewer else None
+                ),
+                "reviewer_email": (
+                    scan.reviewer.email if scan.reviewer else None
+                ),
+            }
+            for scan in scans
+        ]
+
+    if _wants_paginated_response(
+        request, (search_term or None, status_filter)
+    ):
+        scans, metadata = _paginate_query(
+            db, ordered_query, count_query, page=page, page_size=page_size
+        )
+        return {**metadata, "items": serialize(scans)}
+    return serialize(db.scalars(ordered_query).all())
 
 
 @app.get("/admin/audit-logs")
 def admin_audit_logs(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=15, ge=1, le=100),
+    search: Optional[str] = Query(default=None, min_length=1, max_length=100),
+    action: Optional[str] = Query(default=None, min_length=1, max_length=80),
     limit: int = Query(default=100, ge=1, le=1000),
     db: Session = Depends(get_db),
     _: User = Depends(get_admin_user),
 ):
-    logs = db.scalars(
-        select(AuditLog)
-        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
-        .limit(limit)
-    ).all()
-    return [
-        {
-            "id": entry.id,
-            "actor_id": entry.actor_id,
-            "actor_email": entry.actor_email,
-            "actor_role": entry.actor_role,
-            "action": entry.action,
-            "target_type": entry.target_type,
-            "target_id": entry.target_id,
-            "details": entry.details,
-            "created_at": entry.created_at,
-        }
-        for entry in logs
-    ]
+    query = select(AuditLog)
+    count_query = select(func.count(AuditLog.id))
+    filters = []
+    search_term = search.strip() if search else ""
+    action_term = action.strip() if action else ""
+    if search_term:
+        pattern = f"%{search_term}%"
+        filters.append(
+            or_(
+                AuditLog.actor_email.ilike(pattern),
+                AuditLog.action.ilike(pattern),
+                AuditLog.target_type.ilike(pattern),
+                AuditLog.details.ilike(pattern),
+            )
+        )
+    if action_term:
+        filters.append(AuditLog.action == action_term)
+    if filters:
+        query = query.where(*filters)
+        count_query = count_query.where(*filters)
+    ordered_query = query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+
+    def serialize(logs: list[AuditLog]) -> list[dict]:
+        return [
+            {
+                "id": entry.id,
+                "actor_id": entry.actor_id,
+                "actor_email": entry.actor_email,
+                "actor_role": entry.actor_role,
+                "action": entry.action,
+                "target_type": entry.target_type,
+                "target_id": entry.target_id,
+                "details": entry.details,
+                "created_at": entry.created_at,
+            }
+            for entry in logs
+        ]
+
+    if _wants_paginated_response(
+        request, (search_term or None, action_term or None)
+    ):
+        logs, metadata = _paginate_query(
+            db, ordered_query, count_query, page=page, page_size=page_size
+        )
+        return {**metadata, "items": serialize(logs)}
+    logs = db.scalars(ordered_query.limit(limit)).all()
+    return serialize(logs)
 
 
 @app.patch("/admin/scans/{scan_id}/override")
@@ -1211,14 +1708,39 @@ def admin_override_scan(
 
 @app.get("/expert/scans/pending")
 def pending_expert_scans(
+    request: Request,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=15, ge=1, le=100),
+    search: Optional[str] = Query(default=None, min_length=1, max_length=100),
     db: Session = Depends(get_db),
     _: User = Depends(get_expert_user),
 ):
-    scans = db.scalars(
-        select(SoilScan)
-        .where(SoilScan.submission_status == "pending_review")
-        .order_by(SoilScan.created_at.asc(), SoilScan.id.asc())
-    ).all()
+    query = select(SoilScan).outerjoin(
+        User, SoilScan.user_id == User.id
+    ).where(SoilScan.submission_status == "pending_review")
+    count_query = select(func.count(SoilScan.id)).outerjoin(
+        User, SoilScan.user_id == User.id
+    ).where(SoilScan.submission_status == "pending_review")
+    search_term = search.strip() if search else ""
+    if search_term:
+        pattern = f"%{search_term}%"
+        search_filter = or_(
+            SoilScan.plant.ilike(pattern),
+            SoilScan.crop_type.ilike(pattern),
+            User.username.ilike(pattern),
+            User.email.ilike(pattern),
+        )
+        query = query.where(search_filter)
+        count_query = count_query.where(search_filter)
+    ordered_query = query.order_by(
+        SoilScan.created_at.asc(), SoilScan.id.asc()
+    )
+    if _wants_paginated_response(request, (search_term or None,)):
+        scans, metadata = _paginate_query(
+            db, ordered_query, count_query, page=page, page_size=page_size
+        )
+        return {**metadata, "items": [scan_response(scan) for scan in scans]}
+    scans = db.scalars(ordered_query).all()
     return [scan_response(scan) for scan in scans]
 
 
@@ -1249,6 +1771,7 @@ def review_expert_scan(
     if review_notes is not None:
         review_notes = review_notes.strip()
 
+    ensure_scan_crop_ratings(scan)
     before = {
         "submission_status": scan.submission_status,
         "review_notes": scan.review_notes,
@@ -1337,8 +1860,27 @@ def cabadbaran_heatmap(
     end_date: Optional[str] = Query(default=None),
     month: Optional[str] = Query(default=None),
     week: Optional[str] = Query(default=None),
+    crop: Optional[str] = Query(default=None),
+    crop_id: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
 ):
+    if crop and crop_id:
+        selected_crop = resolve_crop(crop)
+        selected_crop_id = resolve_crop(crop_id)
+        if (
+            selected_crop is None
+            or selected_crop_id is None
+            or selected_crop.id != selected_crop_id.id
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Use one valid crop value in either crop or crop_id.",
+            )
+    else:
+        selected_crop = resolve_crop(crop or crop_id)
+        if (crop or crop_id) and selected_crop is None:
+            raise HTTPException(status_code=422, detail="Unknown crop filter.")
+
     now = datetime.now(timezone.utc)
     start_bound, end_bound = _heatmap_time_bounds(
         now=now,
@@ -1375,25 +1917,66 @@ def cabadbaran_heatmap(
         if scan.reviewed_at is not None
     ]
     updated_as_of = max(reviewed_times) if reviewed_times else now
-    return {
-        "scans": [
+    response_scans = []
+    for scan in scans:
+        result = scan.result or {}
+        overall_score = result.get(
+            "overall_score",
+            result.get("general_rating_percent", result.get("rating_percent")),
+        )
+        overall_grade = result.get(
+            "overall_grade", result.get("general_grade", result.get("grade"))
+        )
+        crop_rating = (
+            (scan.crop_ratings or {}).get(selected_crop.id)
+            if selected_crop is not None
+            else None
+        )
+        display_score = (
+            crop_rating["score"]
+            if crop_rating is not None
+            else overall_score
+        )
+        display_grade = (
+            crop_rating["grade"]
+            if crop_rating is not None
+            else overall_grade
+        )
+        stored_crop = resolve_crop(scan.crop_type or scan.plant)
+        response_scans.append(
             {
                 "id": scan.id,
                 "latitude": scan.latitude,
                 "longitude": scan.longitude,
-                "grade": scan.result.get("grade"),
-                "score": scan.result.get(
-                    "score",
-                    scan.result.get("rating_percent", scan.result.get("rating")),
-                ),
-                "rating": scan.result.get(
-                    "rating",
-                    scan.result.get("rating_percent", scan.result.get("score")),
-                ),
+                "grade": display_grade,
+                "score": display_score,
+                "rating": display_score,
+                "overall_grade": overall_grade,
+                "overall_score": overall_score,
                 "ph": scan.ph,
                 "ec": scan.ec,
                 "moisture": scan.moisture,
                 "temperature": scan.temperature,
+                "crop_type": scan.crop_type
+                or (
+                    stored_crop.id
+                    if stored_crop
+                    else ("soil_only" if not scan.plant else scan.plant)
+                ),
+                "plant_category": scan.plant_category
+                or (stored_crop.plant_category if stored_crop else None)
+                or result.get("category_used"),
+                "crop_suitability": (
+                    {
+                        "crop_id": selected_crop.id,
+                        "suitability_score": crop_rating["score"],
+                        "grade": crop_rating["grade"],
+                        "reason": crop_rating["summary"],
+                    }
+                    if crop_rating is not None
+                    else None
+                ),
+                "crop_ratings": scan.crop_ratings or {},
                 "created_at": _utc_datetime(scan.created_at).isoformat(),
                 "reviewed_at": (
                     _utc_datetime(scan.reviewed_at).isoformat()
@@ -1402,8 +1985,10 @@ def cabadbaran_heatmap(
                 ),
                 "review_notes": scan.review_notes,
             }
-            for scan in scans
-        ],
+        )
+    return {
+        "scans": response_scans,
+        "crop_filter": selected_crop.id if selected_crop is not None else None,
         "updated_as_of": updated_as_of.isoformat(),
     }
 

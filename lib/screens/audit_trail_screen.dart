@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/soil_models.dart';
 import '../services/api_service.dart';
+import '../widgets/pagination_controls.dart';
 import '../widgets/soil_widgets.dart';
 
 class AuditTrailScreen extends StatefulWidget {
@@ -13,6 +14,10 @@ class AuditTrailScreen extends StatefulWidget {
 
 class _AuditTrailScreenState extends State<AuditTrailScreen> {
   List<AuditLogRecord> _entries = const [];
+  PageResult<AuditLogRecord> _pageData = PageResult<AuditLogRecord>.empty();
+  final TextEditingController _searchController = TextEditingController();
+  int _page = 1;
+  String _search = '';
   bool _loading = true;
   String? _error;
 
@@ -22,16 +27,29 @@ class _AuditTrailScreenState extends State<AuditTrailScreen> {
     _load();
   }
 
-  Future<void> _load() async {
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load({int? page}) async {
+    final requestedPage = page ?? _page;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final entries = await ApiService.instance.fetchAuditLogs();
+      final result = await ApiService.instance.fetchAuditLogs(
+        page: requestedPage,
+        pageSize: 12,
+        search: _search,
+      );
       if (!mounted) return;
       setState(() {
-        _entries = entries;
+        _pageData = result;
+        _entries = result.items;
+        _page = result.page;
         _loading = false;
       });
     } catch (error) {
@@ -62,6 +80,26 @@ class _AuditTrailScreenState extends State<AuditTrailScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(24),
               children: [
+                TextField(
+                  controller: _searchController,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    labelText: 'Search audit entries',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: IconButton(
+                      tooltip: 'Apply search',
+                      onPressed: () {
+                        _search = _searchController.text.trim();
+                        _load(page: 1);
+                      },
+                      icon: const Icon(Icons.arrow_forward),
+                    ),
+                  ),
+                  onSubmitted: (value) {
+                    _search = value.trim();
+                    _load(page: 1);
+                  },
+                ),
                 if (_loading)
                   const Center(child: CircularProgressIndicator())
                 else if (_error != null)
@@ -116,6 +154,16 @@ class _AuditTrailScreenState extends State<AuditTrailScreen> {
                         ],
                       ),
                     ),
+                if (!_loading && _error == null)
+                  PaginationControls(
+                    page: _pageData.page,
+                    totalPages: _pageData.totalPages,
+                    total: _pageData.total,
+                    hasNext: _pageData.hasNext,
+                    hasPrev: _pageData.hasPrev,
+                    loading: _loading,
+                    onPageChanged: (page) => _load(page: page),
+                  ),
               ],
             ),
           ),
