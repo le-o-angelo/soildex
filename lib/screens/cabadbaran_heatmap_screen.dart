@@ -875,7 +875,11 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Close details',
+                        tooltip: 'Close',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
                         onPressed: () => Navigator.pop(context),
                         icon: const Icon(Icons.close),
                       ),
@@ -957,11 +961,26 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
                       future: legacyRankingsFuture,
                       builder: (context, snapshot) {
                         if (snapshot.hasError) {
-                          return Text(
-                            'Could not load crop rating: ${snapshot.error}',
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.error,
-                            ),
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Could not load crop rating: ${snapshot.error}',
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
+                              ),
+                              TextButton.icon(
+                                onPressed: () {
+                                  setModalState(() {
+                                    legacyRankingsFuture = ApiService.instance
+                                        .fetchCropRankings(scan.id);
+                                  });
+                                },
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('Try again'),
+                              ),
+                            ],
                           );
                         }
                         if (!snapshot.hasData) {

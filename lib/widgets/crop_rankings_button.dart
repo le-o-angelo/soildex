@@ -109,6 +109,15 @@ class _CropRankingsSheetState extends State<_CropRankingsSheet> {
                     onPressed: _loading ? null : _loadRankings,
                     icon: const Icon(Icons.refresh),
                   ),
+                  IconButton(
+                    tooltip: 'Close',
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close),
+                  ),
                 ],
               ),
             ),

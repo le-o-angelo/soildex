@@ -103,9 +103,24 @@ class _SurveyPromptCardState extends State<SurveyPromptCard> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Help improve SoilDex',
-              style: Theme.of(context).textTheme.titleMedium,
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Help improve SoilDex',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Close',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  onPressed: _busy ? null : _dismiss,
+                  icon: const Icon(Icons.close),
+                ),
+              ],
             ),
             const SizedBox(height: 4),
             const Text(
@@ -127,10 +142,6 @@ class _SurveyPromptCardState extends State<SurveyPromptCard> {
                 FilledButton(
                   onPressed: _busy ? null : _takeSurvey,
                   child: Text(_busy ? 'Please wait…' : 'Take Feedback Survey'),
-                ),
-                TextButton(
-                  onPressed: _busy ? null : _dismiss,
-                  child: const Text('Dismiss'),
                 ),
               ],
             ),

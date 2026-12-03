@@ -131,7 +131,11 @@ class _NotificationFeedSheetState extends State<NotificationFeedSheet> {
                         : const Text('Mark all read'),
                   ),
                   IconButton(
-                    tooltip: 'Close notifications',
+                    tooltip: 'Close',
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
                     onPressed: () => Navigator.pop(context),
                     icon: const Icon(Icons.close),
                   ),

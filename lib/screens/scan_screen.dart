@@ -317,7 +317,13 @@ class _ScanScreenState extends State<ScanScreen>
     try {
       if (!await Geolocator.isLocationServiceEnabled()) {
         _setGpsStatus(
-          'Location services are off. You can continue without GPS.',
+          'Location services are off. Turn them on to use your current location.',
+        );
+        await _showLocationSettingsPrompt(
+          title: 'Turn on location services',
+          message: 'Enable device location services to place the scan pin at your current position.',
+          actionLabel: 'Open location settings',
+          openLocationSettings: true,
         );
         return;
       }
@@ -328,13 +334,23 @@ class _ScanScreenState extends State<ScanScreen>
       }
       if (permission == LocationPermission.deniedForever) {
         _setGpsStatus(
-          'Location permission is blocked. Enable it in device or browser settings.',
+          'Location permission is blocked. Enable it in app or browser settings.',
+        );
+        await _showLocationSettingsPrompt(
+          title: 'Allow location access',
+          message: 'SoilDex needs location access to place the scan pin. You can grant permission in app or browser settings.',
+          actionLabel: 'Open app settings',
         );
         return;
       }
       if (permission == LocationPermission.denied) {
         _setGpsStatus(
-          'Location permission was denied. You can continue without GPS.',
+          'Location permission was denied. Grant access in app or browser settings to use GPS.',
+        );
+        await _showLocationSettingsPrompt(
+          title: 'Location permission needed',
+          message: 'Allow location access to fill in the scan coordinates automatically. You can still enter coordinates manually.',
+          actionLabel: 'Open app settings',
         );
         return;
       }
@@ -349,22 +365,33 @@ class _ScanScreenState extends State<ScanScreen>
         return;
       }
       final location = LatLng(position.latitude, position.longitude);
-      _latitudeController.text = position.latitude.toStringAsFixed(6);
-      _longitudeController.text = position.longitude.toStringAsFixed(6);
+      _setPinLocation(location);
       setState(() {
-        _selectedLocation = location;
         _gpsStatus = 'GPS location added to the map and coordinates.';
       });
       if (_mapReady) {
-        _mapController.move(location, _mapController.camera.zoom);
+        _animateMapTo(center: location, zoom: _mapController.camera.zoom);
       }
     } on TimeoutException {
       _setGpsStatus('GPS timed out. You can continue without coordinates.');
     } on LocationServiceDisabledException {
-      _setGpsStatus('Location services are off. You can continue without GPS.');
+      _setGpsStatus(
+        'Location services are off. Turn them on to use your current location.',
+      );
+      await _showLocationSettingsPrompt(
+        title: 'Turn on location services',
+        message: 'Enable device location services to place the scan pin at your current position.',
+        actionLabel: 'Open location settings',
+        openLocationSettings: true,
+      );
     } on PermissionDeniedException {
       _setGpsStatus(
-        'Location permission was denied. You can continue without GPS.',
+        'Location permission was denied. Grant access in app or browser settings to use GPS.',
+      );
+      await _showLocationSettingsPrompt(
+        title: 'Location permission needed',
+        message: 'Allow location access to fill in the scan coordinates automatically. You can still enter coordinates manually.',
+        actionLabel: 'Open app settings',
       );
     } on UnsupportedError {
       _setGpsStatus('Location is unavailable on this device or browser.');
@@ -374,6 +401,60 @@ class _ScanScreenState extends State<ScanScreen>
       if (mounted) {
         setState(() => _gpsLoading = false);
       }
+    }
+  }
+
+  Future<void> _showLocationSettingsPrompt({
+    required String title,
+    required String message,
+    required String actionLabel,
+    bool openLocationSettings = false,
+  }) async {
+    if (!mounted) {
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: SoilDialogTitle(child: Text(title)),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Not now'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              unawaited(
+                _openLocationSettings(
+                  openLocationSettings: openLocationSettings,
+                ),
+              );
+            },
+            child: Text(actionLabel),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openLocationSettings({
+    required bool openLocationSettings,
+  }) async {
+    try {
+      final opened = openLocationSettings
+          ? await Geolocator.openLocationSettings()
+          : await Geolocator.openAppSettings();
+      if (!opened) {
+        _setGpsStatus(
+          'Settings could not be opened here. Enable location in your device or browser settings.',
+        );
+      } else {
+        _setGpsStatus('Settings opened. Return here and try location again.');
+      }
+    } catch (error) {
+      _setGpsStatus('Could not open location settings: $error');
     }
   }
 
@@ -611,6 +692,8 @@ class _ScanScreenState extends State<ScanScreen>
       required TextEditingController controller,
       required String label,
       required String validationLabel,
+      required String example,
+      required String explanation,
       required double min,
       required double max,
       bool signed = false,
@@ -622,7 +705,21 @@ class _ScanScreenState extends State<ScanScreen>
           decimal: true,
           signed: signed,
         ),
-        decoration: InputDecoration(labelText: label),
+        decoration: InputDecoration(
+          label: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(label),
+              const SizedBox(width: 4),
+              Tooltip(
+                message: explanation,
+                triggerMode: TooltipTriggerMode.tap,
+                child: const Icon(Icons.info_outline, size: 16),
+              ),
+            ],
+          ),
+          helperText: 'Example: $example',
+        ),
         validator: (value) =>
             _numberInRange(value, label: validationLabel, min: min, max: max),
       );
@@ -696,7 +793,7 @@ class _ScanScreenState extends State<ScanScreen>
                         ),
                         ButtonSegment<_ScanInputMode>(
                           value: _ScanInputMode.bleProbe,
-                          label: Text('BLE Probe (Auto)'),
+                          label: Text('BLE Probe Mode'),
                           icon: Icon(Icons.bluetooth_searching),
                         ),
                       ],
@@ -818,6 +915,34 @@ class _ScanScreenState extends State<ScanScreen>
                         padding: const EdgeInsets.only(top: 6),
                         child: Text(selectedCropNote),
                       ),
+                    Card(
+                      color: Theme.of(context).colorScheme.secondaryContainer,
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.tips_and_updates_outlined,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSecondaryContainer,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                'Enter your measured soil values below. Have a BLE soil probe? Switch to BLE Probe Mode above for automatic readings.',
+                                style: TextStyle(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSecondaryContainer,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                     const SizedBox(height: 16),
                     LayoutBuilder(
                       builder: (context, constraints) {
@@ -835,6 +960,8 @@ class _ScanScreenState extends State<ScanScreen>
                                 controller: _phController,
                                 label: 'Soil pH',
                                 validationLabel: 'Soil pH',
+                                example: '5.5–7.5 pH',
+                                explanation: 'Soil pH measures acidity or alkalinity, which affects nutrient availability to crops.',
                                 min: 0,
                                 max: 14,
                               ),
@@ -845,6 +972,8 @@ class _ScanScreenState extends State<ScanScreen>
                                 controller: _ecController,
                                 label: 'EC (dS/m)',
                                 validationLabel: 'EC',
+                                example: '0.1–2.0 dS/m',
+                                explanation: 'Electrical conductivity estimates soluble salts, which can limit crop water uptake.',
                                 min: 0,
                                 max: 20,
                               ),
@@ -855,6 +984,8 @@ class _ScanScreenState extends State<ScanScreen>
                                 controller: _moistureController,
                                 label: 'Moisture (%)',
                                 validationLabel: 'Moisture',
+                                example: '20–60%',
+                                explanation: 'Moisture measures water in the soil, which supports roots but varies with crop and conditions.',
                                 min: 0,
                                 max: 100,
                               ),
@@ -865,6 +996,8 @@ class _ScanScreenState extends State<ScanScreen>
                                 controller: _temperatureController,
                                 label: 'Temperature (°C)',
                                 validationLabel: 'Temperature',
+                                example: '15–30°C',
+                                explanation: 'Soil temperature affects seed germination, root activity, and nutrient uptake.',
                                 min: -10,
                                 max: 60,
                                 signed: true,
@@ -879,6 +1012,36 @@ class _ScanScreenState extends State<ScanScreen>
                       'Pinpoint the scan location',
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
+                    if (_inputMode == _ScanInputMode.manual) ...[
+                      const SizedBox(height: 4),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: OutlinedButton.icon(
+                          onPressed: _gpsLoading ? null : _fetchCurrentLocation,
+                          icon: _gpsLoading
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.my_location_outlined),
+                          label: Text(
+                            _gpsLoading
+                                ? 'Getting location…'
+                                : 'Use Current Location',
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          _gpsStatus,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     LayoutBuilder(
                       builder: (context, constraints) {
@@ -975,6 +1138,13 @@ class _ScanScreenState extends State<ScanScreen>
                                     onMapReady: () {
                                       if (mounted) {
                                         setState(() => _mapReady = true);
+                                        final location = _selectedLocation;
+                                        if (location != null) {
+                                          _animateMapTo(
+                                            center: location,
+                                            zoom: _mapController.camera.zoom,
+                                          );
+                                        }
                                       }
                                     },
                                     onPositionChanged: _onMapPositionChanged,

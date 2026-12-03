@@ -89,7 +89,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('Delete this scan?'),
+          title: SoilDialogTitle(child: const Text('Delete this scan?')),
           content: Text(
             'Remove the ${scan.cropName} reading'
             '${scan.ownerName == null ? '' : ' from ${scan.ownerName}'}?',

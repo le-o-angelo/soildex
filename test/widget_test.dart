@@ -22,6 +22,7 @@ import 'package:soildex/screens/previous_logs_screen.dart';
 import 'package:soildex/services/api_service.dart';
 import 'package:soildex/widgets/pagination_controls.dart';
 import 'package:soildex/widgets/crop_rankings_button.dart';
+import 'package:soildex/widgets/soil_widgets.dart';
 import 'package:soildex/widgets/survey_prompt_card.dart';
 
 void main() {
@@ -186,7 +187,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Help improve SoilDex'), findsOneWidget);
-        await tester.tap(find.text('Dismiss'));
+        await tester.tap(find.byTooltip('Close'));
         await tester.pumpAndSettle();
         expect(find.text('Help improve SoilDex'), findsNothing);
         expect(dismissalSent, isTrue);
@@ -201,6 +202,78 @@ void main() {
         }
         if (request.url.path.endsWith('/survey/dismiss')) {
           dismissalSent = request.method == 'POST';
+          return http.Response('{"dismissed":true}', 200);
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+  });
+
+  testWidgets('Soil parameter dialog closes cleanly on a narrow screen', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: SoilParameterHelpButton())),
+    );
+    await tester.tap(find.byTooltip('About soil parameters'));
+    await tester.pumpAndSettle();
+
+    final close = find.byTooltip('Close');
+    expect(close, findsOneWidget);
+    expect(tester.getSize(close).width, greaterThanOrEqualTo(40));
+    expect(tester.getSize(close).height, greaterThanOrEqualTo(40));
+    expect(tester.takeException(), isNull);
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    expect(find.text('Soil parameters'), findsNothing);
+  });
+
+  testWidgets('Closing the feedback survey records its dismissal', (
+    WidgetTester tester,
+  ) async {
+    var dismissalSent = false;
+    var available = true;
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(
+          const MaterialApp(home: Scaffold(body: SurveyPromptCard())),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Take Feedback Survey'));
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.byTooltip('Close'),
+          ),
+          findsOneWidget,
+        );
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
+        expect(dismissalSent, isTrue);
+        expect(find.text('Help improve SoilDex'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+      () => MockClient((request) async {
+        if (request.url.path.endsWith('/survey/status')) {
+          return http.Response(
+            '{"eligible":true,"survey_active":true,"available":$available,'
+            '"invitation_status":"pending","scan_id":17}',
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/survey/dismiss')) {
+          dismissalSent = request.method == 'POST';
+          available = false;
           return http.Response('{"dismissed":true}', 200);
         }
         return http.Response('{}', 404);
@@ -268,9 +341,9 @@ void main() {
           }
           if (request.url.path.endsWith('/admin/survey/settings')) {
             acceptingResponses =
-                (jsonDecode(request.body) as Map<String, dynamic>)[
-                  'accept_new_survey_responses'
-                ] as bool;
+                (jsonDecode(request.body)
+                        as Map<String, dynamic>)['accept_new_survey_responses']
+                    as bool;
             updatedSetting = request.method == 'PATCH';
             return http.Response(
               jsonEncode({
@@ -551,6 +624,15 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('No Plant — Soil Analysis Only'), findsOneWidget);
+        expect(find.text('BLE Probe Mode'), findsOneWidget);
+        expect(find.text('Use Current Location'), findsOneWidget);
+        expect(find.textContaining('Example:'), findsNWidgets(4));
+        expect(
+          find.byTooltip(
+            'Soil pH measures acidity or alkalinity, which affects nutrient availability to crops.',
+          ),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
 
         await tester.tap(find.byType(DropdownButtonFormField<String>).first);
@@ -656,6 +738,13 @@ void main() {
   testWidgets('Crop ranking sheet shows category, score, and reason', (
     WidgetTester tester,
   ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
     await http.runWithClient(
       () async {
         await tester.pumpWidget(
@@ -670,6 +759,10 @@ void main() {
         expect(find.text('Cereal'), findsOneWidget);
         expect(find.text('Optimal pH and moisture'), findsOneWidget);
         expect(find.textContaining('96.5%'), findsOneWidget);
+        expect(find.byTooltip('Close'), findsOneWidget);
+        await tester.tap(find.byTooltip('Close'));
+        await tester.pumpAndSettle();
+        expect(find.text('Suitable crops, ranked'), findsNothing);
         expect(tester.takeException(), isNull);
       },
       () => MockClient((request) async {

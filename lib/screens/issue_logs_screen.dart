@@ -77,24 +77,29 @@ class _IssueLogsScreenState extends State<IssueLogsScreen> {
       notes = await showDialog<String>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          title: Text('Resolve Issue #${issue.id}'),
+          title: SoilDialogTitle(child: Text('Resolve Issue #${issue.id}')),
           content: SizedBox(
             width: 440,
             child: Form(
               key: formKey,
-              child: TextFormField(
-                controller: controller,
-                minLines: 3,
-                maxLines: 5,
-                maxLength: 4000,
-                decoration: const InputDecoration(
-                  labelText: 'Resolution notes',
-                  hintText: 'Describe how this issue was addressed.',
-                  alignLabelWithHint: true,
+              child: SingleChildScrollView(
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.viewInsetsOf(context).bottom,
                 ),
-                validator: (value) => value == null || value.trim().isEmpty
-                    ? 'Enter resolution notes.'
-                    : null,
+                child: TextFormField(
+                  controller: controller,
+                  minLines: 3,
+                  maxLines: 5,
+                  maxLength: 4000,
+                  decoration: const InputDecoration(
+                    labelText: 'Resolution notes',
+                    hintText: 'Describe how this issue was addressed.',
+                    alignLabelWithHint: true,
+                  ),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'Enter resolution notes.'
+                      : null,
+                ),
               ),
             ),
           ),

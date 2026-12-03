@@ -11,6 +11,8 @@ void showSoilMessage(BuildContext context, String message) {
     ..showSnackBar(
       SnackBar(
         backgroundColor: Colors.green.shade800,
+        showCloseIcon: true,
+        closeIconColor: Colors.white,
         content: Row(
           children: [
             const Icon(Icons.check_circle_outline, color: Colors.white),
@@ -40,6 +42,8 @@ void showSoilError(
         backgroundColor: isValidationError
             ? Colors.orange.shade900
             : Colors.red.shade800,
+        showCloseIcon: true,
+        closeIconColor: Colors.white,
         content: Text(message),
         action: onRetry == null
             ? null
@@ -256,6 +260,28 @@ const soilParameterHelpMessage =
     'Temperature (°C): Root-zone soil temperature affects germination and '
     'nutrient uptake.';
 
+class SoilDialogTitle extends StatelessWidget {
+  const SoilDialogTitle({super.key, required this.child, this.onClose});
+
+  final Widget child;
+  final VoidCallback? onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(child: child),
+        IconButton(
+          tooltip: 'Close',
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          onPressed: onClose ?? () => Navigator.of(context).pop(),
+          icon: const Icon(Icons.close),
+        ),
+      ],
+    );
+  }
+}
+
 class SoilParameterHelpButton extends StatelessWidget {
   const SoilParameterHelpButton({super.key});
 
@@ -268,7 +294,7 @@ class SoilParameterHelpButton extends StatelessWidget {
         showDialog<void>(
           context: context,
           builder: (context) => AlertDialog(
-            title: const Text('Soil parameters'),
+            title: SoilDialogTitle(child: const Text('Soil parameters')),
             content: const SingleChildScrollView(
               child: Text(soilParameterHelpMessage),
             ),

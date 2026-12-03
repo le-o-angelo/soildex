@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
+import '../widgets/soil_widgets.dart';
 
 const _issueCategories = <String>[
   'Sensor / BLE Error',
@@ -21,7 +22,11 @@ Future<bool> showReportIssueDialog(BuildContext context, {int? scanId}) async {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: Text(scanId == null ? 'Report an Issue' : 'Report Scan Issue'),
+          title: SoilDialogTitle(
+            child: Text(
+              scanId == null ? 'Report an Issue' : 'Report Scan Issue',
+            ),
+          ),
           content: SizedBox(
             width: 460,
             child: Form(

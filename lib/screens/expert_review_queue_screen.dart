@@ -138,56 +138,65 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
         context: context,
         builder: (dialogContext) => StatefulBuilder(
           builder: (context, setDialogState) => AlertDialog(
-            title: Text('Reject Scan #${scan.id}'),
+            title: SoilDialogTitle(child: Text('Reject Scan #${scan.id}')),
             content: SizedBox(
               width: 440,
               child: Form(
                 key: formKey,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    DropdownButtonFormField<String>(
-                      initialValue: reasonChoice,
-                      decoration: const InputDecoration(
-                        labelText: 'Rejection reason',
-                      ),
-                      validator: (value) =>
-                          value == null ? 'Select a rejection reason.' : null,
-                      items: [
-                        for (final reason in _rejectionPresets)
-                          DropdownMenuItem(value: reason, child: Text(reason)),
-                        const DropdownMenuItem(
-                          value: customOption,
-                          child: Text(customOption),
-                        ),
-                      ],
-                      onChanged: (value) {
-                        if (value != null) {
-                          setDialogState(() => reasonChoice = value);
-                        }
-                      },
-                    ),
-                    if (reasonChoice == customOption) ...[
-                      const SizedBox(height: 16),
-                      TextFormField(
-                        controller: controller,
-                        autofocus: true,
-                        minLines: 2,
-                        maxLines: 4,
-                        maxLength: 4000,
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.only(
+                    bottom: MediaQuery.viewInsetsOf(context).bottom,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      DropdownButtonFormField<String>(
+                        initialValue: reasonChoice,
                         decoration: const InputDecoration(
-                          labelText: 'Custom reason',
-                          hintText: 'Explain why this scan cannot be approved.',
-                          alignLabelWithHint: true,
+                          labelText: 'Rejection reason',
                         ),
                         validator: (value) =>
-                            value == null || value.trim().isEmpty
-                            ? 'Enter a rejection reason.'
-                            : null,
+                            value == null ? 'Select a rejection reason.' : null,
+                        items: [
+                          for (final reason in _rejectionPresets)
+                            DropdownMenuItem(
+                              value: reason,
+                              child: Text(reason),
+                            ),
+                          const DropdownMenuItem(
+                            value: customOption,
+                            child: Text(customOption),
+                          ),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) {
+                            setDialogState(() => reasonChoice = value);
+                          }
+                        },
                       ),
+                      if (reasonChoice == customOption) ...[
+                        const SizedBox(height: 16),
+                        TextFormField(
+                          controller: controller,
+                          autofocus: true,
+                          minLines: 2,
+                          maxLines: 4,
+                          maxLength: 4000,
+                          decoration: const InputDecoration(
+                            labelText: 'Custom reason',
+                            hintText:
+                                'Explain why this scan cannot be approved.',
+                            alignLabelWithHint: true,
+                          ),
+                          validator: (value) =>
+                              value == null || value.trim().isEmpty
+                              ? 'Enter a rejection reason.'
+                              : null,
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -258,16 +267,16 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
                     _loadQueue(page: 1);
                   },
                 ),
-                  if (_pageData.total > 0 && _error == null)
-                    PaginationControls(
-                      page: _pageData.page,
-                      totalPages: _pageData.totalPages,
-                      total: _pageData.total,
-                      hasNext: _pageData.hasNext,
-                      hasPrev: _pageData.hasPrev,
-                      loading: _loading,
-                      onPageChanged: (page) => _loadQueue(page: page),
-                    ),
+                if (_pageData.total > 0 && _error == null)
+                  PaginationControls(
+                    page: _pageData.page,
+                    totalPages: _pageData.totalPages,
+                    total: _pageData.total,
+                    hasNext: _pageData.hasNext,
+                    hasPrev: _pageData.hasPrev,
+                    loading: _loading,
+                    onPageChanged: (page) => _loadQueue(page: page),
+                  ),
                 if (_loading)
                   const Padding(
                     padding: EdgeInsets.all(24),

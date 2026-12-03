@@ -7,7 +7,17 @@ class MethodologyScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Methodology & Model')),
+      appBar: AppBar(
+        title: const Text('Methodology & Model'),
+        actions: [
+          IconButton(
+            tooltip: 'Close',
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            onPressed: () => Navigator.maybePop(context),
+            icon: const Icon(Icons.close),
+          ),
+        ],
+      ),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 900),

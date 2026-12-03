@@ -87,7 +87,7 @@ class _AdminLogsScreenState extends State<AdminLogsScreen> {
         context: context,
         builder: (context) => StatefulBuilder(
           builder: (context, setDialogState) => AlertDialog(
-            title: Text('Override Scan #${scan.id}'),
+            title: SoilDialogTitle(child: Text('Override Scan #${scan.id}')),
             content: SizedBox(
               width: 460,
               child: Form(
