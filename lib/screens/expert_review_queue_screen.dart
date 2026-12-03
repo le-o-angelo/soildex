@@ -258,6 +258,16 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
                     _loadQueue(page: 1);
                   },
                 ),
+                  if (_pageData.total > 0 && _error == null)
+                    PaginationControls(
+                      page: _pageData.page,
+                      totalPages: _pageData.totalPages,
+                      total: _pageData.total,
+                      hasNext: _pageData.hasNext,
+                      hasPrev: _pageData.hasPrev,
+                      loading: _loading,
+                      onPageChanged: (page) => _loadQueue(page: page),
+                    ),
                 if (_loading)
                   const Padding(
                     padding: EdgeInsets.all(24),
@@ -360,7 +370,7 @@ class _ExpertReviewQueueScreenState extends State<ExpertReviewQueueScreen> {
                     ),
                     const SizedBox(height: 12),
                   ],
-                if (!_loading && _error == null)
+                if (_pageData.total > 0 && _error == null)
                   PaginationControls(
                     page: _pageData.page,
                     totalPages: _pageData.totalPages,

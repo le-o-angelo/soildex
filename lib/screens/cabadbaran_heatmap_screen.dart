@@ -77,6 +77,7 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
   static const LatLng _cabadbaranCenter = LatLng(9.1228, 125.5347);
   static const double _maxHeatRadiusMeters = 50;
 
+  final MapController _mapController = MapController();
   List<HeatmapScan> _scans = const [];
   _HeatmapParameter _selectedParameter = _HeatmapParameter.grade;
   String? _selectedCropId;
@@ -91,12 +92,31 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
   bool _loading = true;
   String? _error;
   int _heatmapRequestId = 0;
+  bool _mapReady = false;
 
   @override
   void initState() {
     super.initState();
     _loadHeatmap();
     _loadCropCatalog();
+  }
+
+  @override
+  void dispose() {
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  void _zoomMap(double amount) {
+    if (!_mapReady) return;
+    final camera = _mapController.camera;
+    final zoom = (camera.zoom + amount).clamp(3.0, 20.0).toDouble();
+    _mapController.move(camera.center, zoom);
+  }
+
+  void _resetMap() {
+    if (!_mapReady) return;
+    _mapController.move(_cabadbaranCenter, 12);
   }
 
   Future<void> _loadCropCatalog() async {
@@ -401,9 +421,23 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
     final map = Stack(
       children: [
         FlutterMap(
+          mapController: _mapController,
           options: MapOptions(
             initialCenter: _cabadbaranCenter,
             initialZoom: 12,
+            minZoom: 3,
+            maxZoom: 20,
+            interactionOptions: InteractionOptions(
+              flags: widget.embedded
+                  ? InteractiveFlag.drag |
+                        InteractiveFlag.flingAnimation |
+                        InteractiveFlag.pinchZoom |
+                        InteractiveFlag.doubleTapZoom
+                  : InteractiveFlag.all & ~InteractiveFlag.scrollWheelZoom,
+            ),
+            onMapReady: () {
+              if (mounted) setState(() => _mapReady = true);
+            },
             onTap: (_, point) => _inspectHeatZone(point),
           ),
           children: [
@@ -445,6 +479,35 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
             ramp: _activeRamp,
             minimum: _minimumValue,
             maximum: _maximumValue,
+          ),
+        ),
+        Positioned(
+          top: 100,
+          right: 10,
+          child: Material(
+            color: Theme.of(context).colorScheme.surface,
+            borderRadius: BorderRadius.circular(10),
+            elevation: 3,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Zoom in',
+                  onPressed: () => _zoomMap(1),
+                  icon: const Icon(Icons.add),
+                ),
+                IconButton(
+                  tooltip: 'Zoom out',
+                  onPressed: () => _zoomMap(-1),
+                  icon: const Icon(Icons.remove),
+                ),
+                IconButton(
+                  tooltip: 'Reset map',
+                  onPressed: _resetMap,
+                  icon: const Icon(Icons.my_location),
+                ),
+              ],
+            ),
           ),
         ),
       ],
@@ -754,7 +817,7 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             controls,
-            SizedBox(height: 440, child: map),
+            SizedBox(height: 400, child: map),
             mapStatus,
           ],
         ),

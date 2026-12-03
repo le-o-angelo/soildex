@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/mock_data.dart' show SoilScan;
 import '../models/soil_models.dart';
 import '../services/api_service.dart';
+import '../widgets/pagination_controls.dart';
 import '../widgets/soil_widgets.dart';
 import '../widgets/crop_rankings_button.dart';
 import 'report_issue_dialog.dart';
@@ -16,10 +17,35 @@ class PreviousLogsScreen extends StatefulWidget {
 }
 
 class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
+  static const int _pageSize = 10;
+
   List<SoilScanRecord> _scans = const [];
+  int _page = 1;
   bool _loading = true;
   String? _error;
   final Set<int> _submittingScanIds = {};
+
+  int get _totalPages {
+    final totalPages = (_scans.length + _pageSize - 1) ~/ _pageSize;
+    return totalPages == 0 ? 1 : totalPages;
+  }
+
+  List<SoilScanRecord> get _currentPageScans {
+    final start = (_page - 1) * _pageSize;
+    return _scans.skip(start).take(_pageSize).toList();
+  }
+
+  Widget _paginationControls() {
+    return PaginationControls(
+      page: _page,
+      totalPages: _totalPages,
+      total: _scans.length,
+      hasNext: _page < _totalPages,
+      hasPrev: _page > 1,
+      loading: _loading,
+      onPageChanged: (page) => setState(() => _page = page),
+    );
+  }
 
   @override
   void initState() {
@@ -39,6 +65,7 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
       }
       setState(() {
         _scans = scans;
+        _page = _page.clamp(1, _totalPages).toInt();
         _loading = false;
       });
     } catch (error) {
@@ -104,6 +131,7 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(24),
               children: [
+                if (_scans.isNotEmpty && _error == null) _paginationControls(),
                 if (_loading)
                   const Padding(
                     padding: EdgeInsets.all(24),
@@ -128,7 +156,7 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
                     ),
                   )
                 else
-                  for (final scan in _scans)
+                  for (final scan in _currentPageScans)
                     Card(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -165,6 +193,9 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
                                       generalGrade: scan.generalGrade,
                                       cropRelativeGrade: scan.cropRelativeGrade,
                                       remediationTip: scan.remediationTip,
+                                      status: scan.status,
+                                      latitude: scan.latitude,
+                                      longitude: scan.longitude,
                                       cropRatings: scan.cropRatings,
                                     ),
                                   ),
@@ -267,6 +298,7 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
                         ],
                       ),
                     ),
+                if (_scans.isNotEmpty && _error == null) _paginationControls(),
               ],
             ),
           ),

@@ -32,11 +32,17 @@ class SoilScan {
     required this.scannedAt,
     this.scanId,
     this.cropId,
+    this.status,
+    this.latitude,
+    this.longitude,
     this.cropRatings = const {},
   });
 
   final int? scanId;
   final String? cropId;
+  final String? status;
+  final double? latitude;
+  final double? longitude;
   final Map<String, CropRating> cropRatings;
   final String cropName;
   final double ph;

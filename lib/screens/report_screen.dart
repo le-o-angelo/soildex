@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../models/mock_data.dart';
 import '../models/soil_models.dart' show CropRating;
@@ -121,6 +123,10 @@ class ReportScreen extends StatelessWidget {
                   subtitle: Text(scan.remediationTip),
                 ),
               ),
+              if (scan.scanId != null) ...[
+                const SizedBox(height: 8),
+                _LogLocationSection(scan: scan),
+              ],
               if (scan.cropRatings.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 _CropRatingSelector(
@@ -144,6 +150,230 @@ class ReportScreen extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _LogLocationSection extends StatefulWidget {
+  const _LogLocationSection({required this.scan});
+
+  final SoilScan scan;
+
+  @override
+  State<_LogLocationSection> createState() => _LogLocationSectionState();
+}
+
+class _LogLocationSectionState extends State<_LogLocationSection> {
+  static const double _initialZoom = 15;
+  static const double _minimumZoom = 3;
+  static const double _maximumZoom = 20;
+
+  final MapController _mapController = MapController();
+  bool _mapReady = false;
+
+  bool get _hasValidCoordinates {
+    final latitude = widget.scan.latitude;
+    final longitude = widget.scan.longitude;
+    return latitude != null &&
+        longitude != null &&
+        latitude.isFinite &&
+        longitude.isFinite &&
+        latitude >= -90 &&
+        latitude <= 90 &&
+        longitude >= -180 &&
+        longitude <= 180;
+  }
+
+  String get _approvalStatus => switch (widget.scan.status) {
+    'approved' => 'Approved',
+    'pending_review' => 'Pending review',
+    'rejected' => 'Rejected',
+    _ => 'Pending / unapproved',
+  };
+
+  Color get _statusColor => widget.scan.status == 'approved'
+      ? Colors.green.shade800
+      : widget.scan.status == 'rejected'
+      ? Colors.red.shade800
+      : Colors.orange.shade900;
+
+  void _zoomBy(double amount) {
+    if (!_mapReady) return;
+    final camera = _mapController.camera;
+    final zoom = (camera.zoom + amount)
+        .clamp(_minimumZoom, _maximumZoom)
+        .toDouble();
+    _mapController.move(camera.center, zoom);
+  }
+
+  void _resetMap() {
+    if (!_mapReady) return;
+    _mapController.move(
+      LatLng(widget.scan.latitude!, widget.scan.longitude!),
+      _initialZoom,
+    );
+  }
+
+  @override
+  void dispose() {
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final latitude = widget.scan.latitude;
+    final longitude = widget.scan.longitude;
+
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Log location', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Chip(
+                  avatar: Icon(
+                    widget.scan.status == 'approved'
+                        ? Icons.verified_outlined
+                        : Icons.pending_outlined,
+                    color: _statusColor,
+                    size: 18,
+                  ),
+                  label: Text(_approvalStatus),
+                  labelStyle: TextStyle(
+                    color: _statusColor,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text('Scan #${widget.scan.scanId} · ${widget.scan.cropName}'),
+                Text(
+                  'pH ${widget.scan.ph} · ${widget.scan.generalGrade} grade',
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (!_hasValidCoordinates)
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.location_off_outlined),
+                title: Text('Location unavailable'),
+                subtitle: Text(
+                  'This log does not have valid latitude and longitude coordinates.',
+                ),
+              )
+            else
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: SizedBox(
+                  height: 280,
+                  child: Stack(
+                    children: [
+                      FlutterMap(
+                        mapController: _mapController,
+                        options: MapOptions(
+                          initialCenter: LatLng(latitude!, longitude!),
+                          initialZoom: _initialZoom,
+                          minZoom: _minimumZoom,
+                          maxZoom: _maximumZoom,
+                          interactionOptions: const InteractionOptions(
+                            flags: InteractiveFlag.none,
+                          ),
+                          onMapReady: () {
+                            if (mounted) setState(() => _mapReady = true);
+                          },
+                        ),
+                        children: [
+                          TileLayer(
+                            urlTemplate:
+                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                            userAgentPackageName: 'com.example.soildex',
+                          ),
+                          MarkerLayer(
+                            markers: [
+                              Marker(
+                                point: LatLng(latitude, longitude),
+                                width: 44,
+                                height: 52,
+                                child: Icon(
+                                  Icons.location_on,
+                                  color: _statusColor,
+                                  size: 44,
+                                ),
+                              ),
+                            ],
+                          ),
+                          SimpleAttributionLayer.singleLink(
+                            text: '© OpenStreetMap contributors',
+                          ),
+                        ],
+                      ),
+                      Positioned(
+                        top: 8,
+                        right: 8,
+                        child: Column(
+                          children: [
+                            _MapControlButton(
+                              tooltip: 'Zoom in',
+                              icon: Icons.add,
+                              onPressed: () => _zoomBy(1),
+                            ),
+                            const SizedBox(height: 4),
+                            _MapControlButton(
+                              tooltip: 'Zoom out',
+                              icon: Icons.remove,
+                              onPressed: () => _zoomBy(-1),
+                            ),
+                            const SizedBox(height: 4),
+                            _MapControlButton(
+                              tooltip: 'Reset map',
+                              icon: Icons.my_location,
+                              onPressed: _resetMap,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MapControlButton extends StatelessWidget {
+  const _MapControlButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Theme.of(context).colorScheme.surface,
+      borderRadius: BorderRadius.circular(8),
+      elevation: 2,
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        visualDensity: VisualDensity.compact,
+        icon: Icon(icon),
       ),
     );
   }

@@ -382,6 +382,16 @@ class _AdminLogsScreenState extends State<AdminLogsScreen> {
                     ),
                   ],
                 ),
+                if (_pageData.total > 0 && _error == null)
+                  PaginationControls(
+                    page: _pageData.page,
+                    totalPages: _pageData.totalPages,
+                    total: _pageData.total,
+                    hasNext: _pageData.hasNext,
+                    hasPrev: _pageData.hasPrev,
+                    loading: _loading,
+                    onPageChanged: (page) => _load(page: page),
+                  ),
                 if (_loading)
                   const Center(child: CircularProgressIndicator())
                 else if (_error != null)
@@ -444,7 +454,7 @@ class _AdminLogsScreenState extends State<AdminLogsScreen> {
                         ),
                       ),
                     ),
-                if (!_loading && _error == null)
+                if (_pageData.total > 0 && _error == null)
                   PaginationControls(
                     page: _pageData.page,
                     totalPages: _pageData.totalPages,

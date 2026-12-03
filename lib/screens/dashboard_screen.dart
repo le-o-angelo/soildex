@@ -233,7 +233,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         padding: const EdgeInsets.all(16),
                         children: [
                           _dashboardHeader(user),
-                          const SizedBox(height: 20),
+                          const SizedBox(height: 12),
+                          _dashboardActions(),
+                          const SizedBox(height: 16),
                           const CabadbaranHeatmapScreen(embedded: true),
                           if (_notificationError != null) ...[
                             const SizedBox(height: 8),
@@ -272,7 +274,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           if (isAdmin) ...[
                             const SizedBox(height: 24),
                             Text(
-                              'Admin oversight',
+                              'Admin Controls',
                               style: Theme.of(context).textTheme.titleLarge,
                             ),
                             const SizedBox(height: 12),
@@ -287,9 +289,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             const SizedBox(height: 8),
                             _ShortcutTile(
                               icon: Icons.fact_check_outlined,
-                              title: 'All User Logs & Overrides',
+                              title: 'All User Logs',
                               subtitle:
-                                  'Inspect and correct scan values or status.',
+                                  'Inspect scans and correct values or status.',
                               onTap: () => _open(const AdminLogsScreen()),
                             ),
                             const SizedBox(height: 8),
@@ -304,9 +306,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           if (canReview) ...[
                             const SizedBox(height: 24),
                             Text(
-                              isAdmin
-                                  ? 'Review workflow'
-                                  : 'Primary responsibility',
+                              'Expert Controls',
                               style: Theme.of(context).textTheme.titleLarge,
                             ),
                             const SizedBox(height: 12),
@@ -328,54 +328,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             ),
                           ],
                           const SizedBox(height: 24),
-                          Text(
-                            'Personal actions',
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                          const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: FilledButton.icon(
-                                  style: FilledButton.styleFrom(
-                                    minimumSize: const Size.fromHeight(48),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                    ),
-                                    textStyle: Theme.of(context)
-                                        .textTheme
-                                        .labelLarge,
-                                  ),
-                                  onPressed: () => _open(const ScanScreen()),
-                                  icon: const Icon(Icons.add_a_photo_outlined),
-                                  label: const Text('New Scan'),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: FilledButton.icon(
-                                  style: FilledButton.styleFrom(
-                                    minimumSize: const Size.fromHeight(48),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                    ),
-                                    textStyle: Theme.of(context)
-                                        .textTheme
-                                        .labelLarge,
-                                  ),
-                                  onPressed: () =>
-                                      _open(const PreviousLogsScreen()),
-                                  icon: const Icon(Icons.history),
-                                  label: const Text(
-                                    'My Logs / Submit for Review',
-                                    maxLines: 2,
-                                    textAlign: TextAlign.center,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
                           SizedBox(
                             width: double.infinity,
                             child: OutlinedButton.icon(
@@ -648,6 +600,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ),
                     ),
                   if (isAdmin) ...[
+                    if (!compactRail)
+                      _navigationSectionHeader('Admin Controls'),
                     _desktopNavigationTile(
                       Icons.manage_accounts_outlined,
                       'User & Role Management',
@@ -668,6 +622,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ),
                   ],
                   if (canReview) ...[
+                    if (!compactRail)
+                      _navigationSectionHeader('Expert Controls'),
                     _desktopNavigationTile(
                       Icons.fact_check_outlined,
                       'Expert Curation Queue',
@@ -733,6 +689,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 padding: const EdgeInsets.only(bottom: 24),
                 children: [
                   _dashboardHeader(user),
+                  const SizedBox(height: 12),
+                  _dashboardActions(),
                   const SizedBox(height: 16),
                   const CabadbaranHeatmapScreen(embedded: true),
                   if (_error != null) ...[
@@ -831,21 +789,52 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ),
                   if (canReview) ...[
                     const SizedBox(height: 12),
+                    Text(
+                      'Expert Controls',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 8),
                     _ShortcutTile(
                       icon: Icons.fact_check_outlined,
-                      title: 'Review queue',
+                      title: 'Expert Curation Queue',
                       subtitle: 'Submitted community scans awaiting review.',
                       badge: _loading ? null : _pendingReviewCount,
                       onTap: () => _open(const ExpertReviewQueueScreen()),
                     ),
-                  ],
-                  if (isAdmin) ...[
                     const SizedBox(height: 8),
                     _ShortcutTile(
                       icon: Icons.report_problem_outlined,
-                      title: 'Issue reports',
-                      subtitle: 'Review and resolve reported problems.',
+                      title: 'Issue Logs',
+                      subtitle: 'Review and resolve user-reported problems.',
                       onTap: () => _open(const IssueLogsScreen()),
+                    ),
+                  ],
+                  if (isAdmin) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Admin Controls',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    _ShortcutTile(
+                      icon: Icons.manage_accounts_outlined,
+                      title: 'User & Role Management',
+                      subtitle: 'Manage user, expert, and admin access.',
+                      onTap: () => _open(const UserRoleManagementScreen()),
+                    ),
+                    const SizedBox(height: 8),
+                    _ShortcutTile(
+                      icon: Icons.fact_check_outlined,
+                      title: 'All User Logs',
+                      subtitle: 'Inspect and correct scan values or status.',
+                      onTap: () => _open(const AdminLogsScreen()),
+                    ),
+                    const SizedBox(height: 8),
+                    _ShortcutTile(
+                      icon: Icons.history_edu_outlined,
+                      title: 'System Audit Trail',
+                      subtitle: 'Review audited transactions across the app.',
+                      onTap: () => _open(const AuditTrailScreen()),
                     ),
                   ],
                   if (_notificationError != null)
@@ -863,6 +852,59 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _dashboardActions() {
+    Widget scanButton() => FilledButton.icon(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size.fromHeight(52),
+        textStyle: Theme.of(context).textTheme.labelLarge,
+      ),
+      onPressed: () => _open(const ScanScreen()),
+      icon: const Icon(Icons.add_a_photo_outlined),
+      label: const Text('New Soil Scan'),
+    );
+
+    Widget logsButton() => OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size.fromHeight(52),
+        textStyle: Theme.of(context).textTheme.labelLarge,
+      ),
+      onPressed: () => _open(const PreviousLogsScreen()),
+      icon: const Icon(Icons.history),
+      label: const Text('My Logs'),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 440) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [scanButton(), const SizedBox(height: 8), logsButton()],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: scanButton()),
+            const SizedBox(width: 12),
+            Expanded(child: logsButton()),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _navigationSectionHeader(String label) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+          color: Theme.of(context).colorScheme.primary,
+          fontWeight: FontWeight.w700,
+        ),
       ),
     );
   }

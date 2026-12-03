@@ -179,6 +179,16 @@ class _UserRoleManagementScreenState extends State<UserRoleManagementScreen> {
                     ),
                   ],
                 ),
+                if (_pageData.total > 0 && _error == null)
+                  PaginationControls(
+                    page: _pageData.page,
+                    totalPages: _pageData.totalPages,
+                    total: _pageData.total,
+                    hasNext: _pageData.hasNext,
+                    hasPrev: _pageData.hasPrev,
+                    loading: _loading,
+                    onPageChanged: (page) => _loadUsers(page: page),
+                  ),
                 if (_loading)
                   const Padding(
                     padding: EdgeInsets.all(24),
@@ -245,7 +255,7 @@ class _UserRoleManagementScreenState extends State<UserRoleManagementScreen> {
                         ),
                       ),
                     ),
-                if (!_loading && _error == null)
+                if (_pageData.total > 0 && _error == null)
                   PaginationControls(
                     page: _pageData.page,
                     totalPages: _pageData.totalPages,
