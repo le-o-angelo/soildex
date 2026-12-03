@@ -245,7 +245,10 @@ flutter run -d android --dart-define=API_BASE_URL=http://10.0.2.2:8000
 For physical devices and release builds, use the HTTPS Render API URL. The
 `API_BASE_URL` value is compiled into the Flutter build; changing it requires a
 new build. Debug builds default to `127.0.0.1`; release builds require an
-explicit value.
+explicit value. Set it to the backend root URL (not an `/api` or `/auth` route
+prefix); the client removes trailing slashes and accidental terminal `/api` or
+`/auth` segments because the FastAPI auth routes are mounted at `/auth/login`
+and `/auth/register`.
 
 ## Build web and Android APK
 
@@ -272,8 +275,23 @@ Create and store the keystore outside the repository. Supply the values through
 your local shell or CI secret store, then build:
 
 ```powershell
-flutter build apk --release `
-  --dart-define=API_BASE_URL=https://YOUR-RENDER-SERVICE.onrender.com
+$apiBaseUrl = Read-Host "Render backend root URL"
+if ($apiBaseUrl -match 'YOUR-FASTAPI-SERVICE|YOUR-RENDER-SERVICE|placeholder') {
+  throw 'Replace the example host with the real Render service hostname.'
+}
+$requiredSigningVariables = @(
+  'SOILDEX_ANDROID_KEYSTORE_PATH',
+  'SOILDEX_ANDROID_KEY_ALIAS',
+  'SOILDEX_ANDROID_KEYSTORE_PASSWORD',
+  'SOILDEX_ANDROID_KEY_PASSWORD'
+)
+$missingSigningVariables = $requiredSigningVariables | Where-Object {
+  [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_))
+}
+if ($missingSigningVariables) {
+  throw "Set the release signing variables first: $($missingSigningVariables -join ', ')"
+}
+flutter build apk --release "--dart-define=API_BASE_URL=$apiBaseUrl"
 ```
 
 The APK is written to `build/app/outputs/flutter-apk/app-release.apk`. Never

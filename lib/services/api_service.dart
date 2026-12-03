@@ -579,7 +579,7 @@ class ApiService {
   }) async {
     if (!ApiConfig.isConfigured) {
       throw const ApiException(
-        'SoilDex is not connected yet. Set API_BASE_URL to your hosted backend URL, then retry.',
+        'SoilDex has no valid API address. Set API_BASE_URL to the real backend origin (not an example host) and rebuild the app.',
       );
     }
 
