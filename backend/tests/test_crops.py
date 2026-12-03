@@ -346,6 +346,7 @@ class CropCatalogTests(unittest.TestCase):
         class FakeSession:
             def __init__(self):
                 self.scans = []
+                self.deleted = []
 
             def scalars(self, _statement):
                 demo_scans = [
@@ -362,6 +363,7 @@ class CropCatalogTests(unittest.TestCase):
                 self.scans.append(scan)
 
             def delete(self, scan):
+                self.deleted.append(scan)
                 self.scans.remove(scan)
 
             def flush(self):
@@ -391,6 +393,7 @@ class CropCatalogTests(unittest.TestCase):
         self.assertEqual(first_result[4], 28)
         self.assertEqual(second_result[4], 28)
         self.assertEqual(len(db.scans), first_scan_count)
+        self.assertEqual(db.deleted, [])
         self.assertEqual(first_scan_count, second_result[0])
         self.assertEqual(
             verify_seeded_crop_ratings(db, users), second_result[0]

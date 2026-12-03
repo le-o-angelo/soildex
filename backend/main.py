@@ -15,8 +15,8 @@ import joblib
 import pandas as pd
 from passlib.context import CryptContext
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from audit import write_audit_log
@@ -31,12 +31,20 @@ from crops import (
     resolve_crop,
     score_to_grade,
 )
-from db import Base, SessionLocal, engine, ensure_soil_scan_crop_columns, get_db
+from db import (
+    Base,
+    SessionLocal,
+    engine,
+    ensure_postgis_extension,
+    ensure_soil_scan_crop_columns,
+    get_db,
+)
 from models import AuditLog, IssueReport, Notification, SoilScan, User
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     get_jwt_secret()
+    ensure_postgis_extension()
     Base.metadata.create_all(bind=engine)
     ensure_soil_scan_crop_columns()
     with SessionLocal() as db:
@@ -48,11 +56,30 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
 app = FastAPI(title="Soil Quality Rating API", lifespan=lifespan)
 password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 bearer_scheme = HTTPBearer(auto_error=False)
+CORS_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("CORS_ORIGINS", "*").split(",")
+    if origin.strip()
+]
+if not CORS_ORIGINS:
+    CORS_ORIGINS = ["*"]
 
 
 @app.get("/")
 def health_check():
     return {"status": "ok", "service": "SoilDex API"}
+
+
+@app.get("/health")
+def deployment_health_check(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database health check failed",
+        ) from exc
+    return {"status": "ok"}
 
 
 @app.get("/crops")
@@ -63,9 +90,11 @@ def get_crops():
 # Allow your Flutter Web/Mobile app to connect without browser security blocks
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Token-based Flutter clients do not need cookie credentials.
+    allow_credentials=False,
 )
 
 # Load the saved brain once when the server starts

@@ -245,9 +245,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 title: Text(
                                   'Could not load notifications: $_notificationError',
                                 ),
-                                trailing: IconButton(
+                                trailing: TextButton.icon(
                                   onPressed: _loadNotifications,
                                   icon: const Icon(Icons.refresh),
+                                  label: const Text('Retry'),
                                 ),
                               ),
                             ),
@@ -260,9 +261,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 title: Text(
                                   'Could not load scan summaries: $_error',
                                 ),
-                                trailing: IconButton(
+                                trailing: TextButton.icon(
                                   onPressed: _loadScans,
                                   icon: const Icon(Icons.refresh),
+                                  label: const Text('Retry'),
                                 ),
                               ),
                             ),
@@ -739,9 +741,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       child: ListTile(
                         leading: const Icon(Icons.cloud_off_outlined),
                         title: Text('Could not load scan summaries: $_error'),
-                        trailing: IconButton(
+                        trailing: TextButton.icon(
                           onPressed: _loadScans,
                           icon: const Icon(Icons.refresh),
+                          label: const Text('Retry'),
                         ),
                       ),
                     ),

@@ -1,3 +1,5 @@
+"""Additive demo seeder; run once after provisioning, never from app startup."""
+
 import json
 import os
 from dataclasses import dataclass
@@ -10,7 +12,13 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from crops import CROP_CATALOG, Crop, general_soil_score, score_to_grade
-from db import Base, SessionLocal, engine, ensure_soil_scan_crop_columns
+from db import (
+    Base,
+    SessionLocal,
+    engine,
+    ensure_postgis_extension,
+    ensure_soil_scan_crop_columns,
+)
 from main import backfill_scan_crop_ratings, build_crop_ratings
 from models import AuditLog, IssueReport, Notification, SoilScan, User
 
@@ -213,9 +221,23 @@ def seed_scans(
             SoilScan.review_notes.like("Demo agronomist review for %"),
         )
     ).all()
-    for scan in existing_demo_scans:
-        db.delete(scan)
-    db.flush()
+    if existing_demo_scans:
+        existing_dates = [_as_utc(scan.created_at) for scan in existing_demo_scans]
+        historical_cutoff = now - timedelta(days=365)
+        historical_count = sum(
+            created_at < historical_cutoff for created_at in existing_dates
+        )
+        micro_zone_count = sum(
+            (scan.result or {}).get("demo_micro_zone") is not None
+            for scan in existing_demo_scans
+        )
+        return (
+            len(existing_demo_scans),
+            min(existing_dates),
+            max(existing_dates),
+            historical_count,
+            micro_zone_count,
+        )
 
     seeded_dates: list[datetime] = []
     historical_count = 0
@@ -325,6 +347,12 @@ def verify_seeded_crop_ratings(db: Session, users: dict[str, User]) -> int:
     return verified_count
 
 
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def seed_micro_zone_scans(
     db: Session,
     users: dict[str, User],
@@ -411,9 +439,6 @@ def seed_pending_scans(
             SoilScan.review_notes.like("Demo pending curation: %"),
         )
     ).all()
-    for scan in existing_scans:
-        db.delete(scan)
-    db.flush()
 
     pending_profiles = (
         ("maria.panganiban", "palay", 6.2, 0.5, 64, 27.0, 9.1217, 125.5340),
@@ -433,8 +458,24 @@ def seed_pending_scans(
         ("ana.santos", "soybean", 6.6, 0.5, 38, 27.0, 9.1310, 125.5698),
         ("pedro.cruz", "ampalaya", 6.3, 0.6, 41, 28.0, 9.1463, 125.5756),
     )
-    scans = []
+    scans_by_index = {}
+    for scan in existing_scans:
+        notes = scan.review_notes or ""
+        for index in range(len(pending_profiles)):
+            if f"item {index + 1:02d}" in notes:
+                scans_by_index[index] = scan
+                break
+    unindexed_existing = [
+        scan
+        for scan in existing_scans
+        if scan not in scans_by_index.values()
+    ]
+    if unindexed_existing:
+        return existing_scans
+
     for index, profile in enumerate(pending_profiles):
+        if index in scans_by_index:
+            continue
         (
             username,
             crop_id,
@@ -465,8 +506,8 @@ def seed_pending_scans(
             location=WKTElement(f"POINT({longitude} {latitude})", srid=4326),
             submission_status="pending_review",
             review_notes=(
-                f"Demo pending curation: verify sensor readings for item "
-                f"{index + 1:02d}."
+                f"Demo pending curation: item {index + 1:02d}: "
+                "verify sensor readings."
             ),
             result={
                 **build_result(ph, ec, moisture, temperature, crop),
@@ -475,9 +516,9 @@ def seed_pending_scans(
             created_at=created_at,
         )
         db.add(scan)
-        scans.append(scan)
+        scans_by_index[index] = scan
     db.flush()
-    return scans
+    return [scans_by_index[index] for index in sorted(scans_by_index)]
 
 
 def seed_issue_reports(
@@ -487,23 +528,21 @@ def seed_issue_reports(
     now: datetime,
 ) -> list[IssueReport]:
     demo_user_ids = [user.id for user in users.values()]
-    seeded_notifications = db.scalars(
+    existing_notifications = db.scalars(
         select(Notification).where(
             Notification.user_id.in_(demo_user_ids),
             Notification.title.like("Demo issue: %"),
         )
     ).all()
-    for notification in seeded_notifications:
-        db.delete(notification)
     existing_issues = db.scalars(
         select(IssueReport).where(
             IssueReport.reporter_id.in_(demo_user_ids),
             IssueReport.description.like("Demo issue report [SoilDex seed]: %"),
         )
     ).all()
-    for issue in existing_issues:
-        db.delete(issue)
-    db.flush()
+    issues_by_description = {
+        issue.description: issue for issue in existing_issues
+    }
 
     templates = (
         ("Sensor / BLE Error", "BLE readings dropped during a field capture.", "open"),
@@ -538,13 +577,20 @@ def seed_issue_reports(
     ]
     issues = []
     for index, (category, description, issue_status) in enumerate(templates):
+        seeded_description = (
+            f"Demo issue report [SoilDex seed]: {description}"
+        )
+        existing_issue = issues_by_description.get(seeded_description)
+        if existing_issue is not None:
+            issues.append(existing_issue)
+            continue
         reporter = users[DEMO_USERS[index % len(DEMO_USERS)][0]]
         created_at = now - timedelta(days=(index * 2) % 21, hours=index % 9)
         issue = IssueReport(
             reporter_id=reporter.id,
             scan_id=scans[index % len(scans)].id,
             category=category,
-            description=f"Demo issue report [SoilDex seed]: {description}",
+            description=seeded_description,
             status=issue_status,
             resolution_notes=(
                 "Demo resolution: checked the scan record and documented the fix."
@@ -567,8 +613,19 @@ def seed_issue_reports(
         issues.append(issue)
     db.flush()
 
+    notification_keys = {
+        (notification.user_id, notification.event_type, notification.reference_id)
+        for notification in existing_notifications
+    }
     for index, issue in enumerate(issues):
         for recipient in experts_and_admins:
+            notification_key = (
+                recipient.id,
+                "ISSUE_REPORTED",
+                issue.id,
+            )
+            if notification_key in notification_keys:
+                continue
             db.add(
                 Notification(
                     user_id=recipient.id,
@@ -584,7 +641,15 @@ def seed_issue_reports(
                     created_at=issue.created_at,
                 )
             )
+            notification_keys.add(notification_key)
         if issue.status == "resolved":
+            notification_key = (
+                issue.reporter_id,
+                "ISSUE_RESOLVED",
+                issue.id,
+            )
+            if notification_key in notification_keys:
+                continue
             db.add(
                 Notification(
                     user_id=issue.reporter_id,
@@ -600,6 +665,7 @@ def seed_issue_reports(
                     created_at=issue.resolved_at,
                 )
             )
+            notification_keys.add(notification_key)
     db.flush()
     return issues
 
@@ -619,9 +685,38 @@ def seed_audit_logs(
             AuditLog.details.like("Demo seed audit [SoilDex]: %"),
         )
     ).all()
-    for log in existing_logs:
-        db.delete(log)
-    db.flush()
+    existing_keys = {
+        (log.action, log.target_type, log.target_id, log.details)
+        for log in existing_logs
+    }
+
+    def add_event(
+        action: str,
+        actor: User,
+        target_type: str,
+        target_id: int,
+        details: dict,
+        created_at: datetime,
+    ) -> None:
+        details_text = "Demo seed audit [SoilDex]: " + json.dumps(
+            details, sort_keys=True
+        )
+        key = (action, target_type, target_id, details_text)
+        if key in existing_keys:
+            return
+        db.add(
+            AuditLog(
+                actor_id=actor.id,
+                actor_email=actor.email,
+                actor_role=actor.role,
+                action=action,
+                target_type=target_type,
+                target_id=target_id,
+                details=details_text,
+                created_at=created_at,
+            )
+        )
+        existing_keys.add(key)
 
     admin = users["admin.demo"]
     expert = users["agronomist.luz"]
@@ -694,47 +789,27 @@ def seed_audit_logs(
         ),
     ]
     for action, actor, target_type, target_id, description, created_at in events:
-        db.add(
-            AuditLog(
-                actor_id=actor.id,
-                actor_email=actor.email,
-                actor_role=actor.role,
-                action=action,
-                target_type=target_type,
-                target_id=target_id,
-                details=(
-                    "Demo seed audit [SoilDex]: "
-                    + json.dumps(
-                        {"description": description, "seeded": True},
-                        sort_keys=True,
-                    )
-                ),
-                created_at=created_at,
-            )
+        add_event(
+            action,
+            actor,
+            target_type,
+            target_id,
+            {"description": description, "seeded": True},
+            created_at,
         )
     for index, issue in enumerate(issues[:4]):
         actor = users[DEMO_USERS[index % len(DEMO_USERS)][0]]
-        db.add(
-            AuditLog(
-                actor_id=actor.id,
-                actor_email=actor.email,
-                actor_role=actor.role,
-                action="ISSUE_REPORTED",
-                target_type="issue_report",
-                target_id=issue.id,
-                details=(
-                    "Demo seed audit [SoilDex]: "
-                    + json.dumps(
-                        {
-                            "category": issue.category,
-                            "description": "Demo issue submitted by a seeded user.",
-                            "seeded": True,
-                        },
-                        sort_keys=True,
-                    )
-                ),
-                created_at=issue.created_at + timedelta(minutes=7),
-            )
+        add_event(
+            "ISSUE_REPORTED",
+            actor,
+            "issue_report",
+            issue.id,
+            {
+                "category": issue.category,
+                "description": "Demo issue submitted by a seeded user.",
+                "seeded": True,
+            },
+            issue.created_at + timedelta(minutes=7),
         )
     db.flush()
     return len(events) + min(len(issues), 4)
@@ -849,6 +924,7 @@ def main() -> None:
             "running the demo seeder."
         )
 
+    ensure_postgis_extension()
     Base.metadata.create_all(bind=engine)
     ensure_soil_scan_crop_columns()
     with SessionLocal() as db:
@@ -900,7 +976,8 @@ def main() -> None:
 
     print(
         f"Demo data ready: {len(DEMO_USERS)} users available; "
-        f"{seeded_scans} approved and {len(pending_scans)} pending scans seeded "
+        f"{seeded_scans} approved and {len(pending_scans)} pending demo scans "
+        "present "
         f"across {len(BARANGAYS)} "
         f"barangays ({seeded_scans - historical_scans} recent and "
         f"{historical_scans} historical, including {micro_zone_scans} "
@@ -908,6 +985,11 @@ def main() -> None:
         f"{len(issues)} issues seeded. "
         f"Created-date range: {first_scan.isoformat()} through "
         f"{last_scan.isoformat()}."
+    )
+    print(
+        "Run this additive seeder once after provisioning the cloud database; "
+        "do not run it on server restart. Existing demo records and live scans "
+        "are preserved."
     )
 
 

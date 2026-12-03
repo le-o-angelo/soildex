@@ -504,14 +504,22 @@ class ApiService {
     Future<http.Response> Function() request, {
     bool endSessionOn401 = true,
   }) async {
+    if (!ApiConfig.isConfigured) {
+      throw const ApiException(
+        'SoilDex is not connected yet. Set API_BASE_URL to your hosted backend URL, then retry.',
+      );
+    }
+
     final http.Response response;
     try {
       response = await request().timeout(const Duration(seconds: 20));
     } on TimeoutException {
-      throw const ApiException('The SoilDex server took too long to respond.');
+      throw const ApiException(
+        'The server is taking longer than usual and may be waking up. Check your connection, then tap Retry.',
+      );
     } on http.ClientException {
       throw ApiException(
-        'Cannot reach the SoilDex server at ${ApiConfig.baseUrl}. Start it from the backend folder.',
+        'Could not connect to SoilDex. The server may be waking up or your internet connection may be unavailable. Please try again.',
       );
     }
     if (response.statusCode == 401 && endSessionOn401) {
