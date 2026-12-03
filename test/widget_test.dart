@@ -12,12 +12,17 @@ import 'package:soildex/main.dart';
 import 'package:soildex/models/mock_data.dart';
 import 'package:soildex/models/soil_models.dart';
 import 'package:soildex/screens/auth_screen.dart';
+import 'package:soildex/screens/admin_survey_analytics_screen.dart';
 import 'package:soildex/screens/cabadbaran_heatmap_screen.dart';
+import 'package:soildex/screens/feedback_survey_screen.dart';
+import 'package:soildex/screens/methodology_screen.dart';
 import 'package:soildex/screens/report_screen.dart';
 import 'package:soildex/screens/scan_screen.dart';
 import 'package:soildex/screens/previous_logs_screen.dart';
+import 'package:soildex/services/api_service.dart';
 import 'package:soildex/widgets/pagination_controls.dart';
 import 'package:soildex/widgets/crop_rankings_button.dart';
+import 'package:soildex/widgets/survey_prompt_card.dart';
 
 void main() {
   setUp(() {
@@ -69,6 +74,233 @@ void main() {
     await tester.tap(find.text('Create Account'));
     await tester.pumpAndSettle();
     expect(find.text('Passwords do not match.'), findsOneWidget);
+  });
+
+  testWidgets('Methodology explains ratings without claiming confidence', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(const MaterialApp(home: MethodologyScreen()));
+    await tester.pumpAndSettle();
+
+    expect(find.text('How SoilDex evaluates soil'), findsOneWidget);
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('RandomForestRegressor'), findsOneWidget);
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Suitability is not a confidence probability'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('not probabilities'), findsOneWidget);
+  });
+
+  testWidgets('Survey accepts one Likert answer per question and submits', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    String? submittedBody;
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: Center(
+                  child: FilledButton(
+                    onPressed: () {
+                      Navigator.push<bool>(
+                        context,
+                        MaterialPageRoute<bool>(
+                          builder: (_) => const FeedbackSurveyScreen(),
+                        ),
+                      );
+                    },
+                    child: const Text('Open survey'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open survey'));
+        await tester.pumpAndSettle();
+
+        const prompts = [
+          'It was easy to enter soil readings and pin the scan location.',
+          'The crop suitability rankings and explanations were clear.',
+          'The map and location controls were easy to use.',
+          'SoilDex gives useful information for soil and crop decisions.',
+          'Overall, I am satisfied with SoilDex.',
+        ];
+        for (final prompt in prompts) {
+          final promptFinder = find.text(prompt);
+          await tester.ensureVisible(promptFinder);
+          await tester.pumpAndSettle();
+          final card = find
+              .ancestor(of: promptFinder, matching: find.byType(Card))
+              .first;
+          await tester.tap(
+            find.descendant(
+              of: card,
+              matching: find.byTooltip('Strongly agree'),
+            ),
+          );
+          await tester.pump();
+        }
+
+        await tester.ensureVisible(find.text('Submit feedback'));
+        await tester.tap(find.text('Submit feedback'));
+        await tester.pumpAndSettle();
+        expect(find.text('Open survey'), findsOneWidget);
+      },
+      () => MockClient((request) async {
+        submittedBody = request.body;
+        return http.Response('{"submitted":true}', 201);
+      }),
+    );
+
+    final payload = jsonDecode(submittedBody!) as Map<String, dynamic>;
+    expect(payload['scan_flow_ease'], 5);
+    expect(payload['ranking_clarity'], 5);
+    expect(payload['map_usability'], 5);
+    expect(payload['decision_usefulness'], 5);
+    expect(payload['overall_satisfaction'], 5);
+  });
+
+  testWidgets('Survey invitation can be permanently dismissed', (
+    WidgetTester tester,
+  ) async {
+    var dismissalSent = false;
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(
+          const MaterialApp(home: Scaffold(body: SurveyPromptCard())),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Help improve SoilDex'), findsOneWidget);
+        await tester.tap(find.text('Dismiss'));
+        await tester.pumpAndSettle();
+        expect(find.text('Help improve SoilDex'), findsNothing);
+        expect(dismissalSent, isTrue);
+      },
+      () => MockClient((request) async {
+        if (request.url.path.endsWith('/survey/status')) {
+          return http.Response(
+            '{"eligible":true,"survey_active":true,"available":true,'
+            '"invitation_status":"pending","scan_id":17}',
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/survey/dismiss')) {
+          dismissalSent = request.method == 'POST';
+          return http.Response('{"dismissed":true}', 200);
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+  });
+
+  testWidgets('Survey analytics screen denies non-admin UI access', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: AdminSurveyAnalyticsScreen()),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Admin role required to view survey analytics.'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Admin can view and persist the survey stop control', (
+    WidgetTester tester,
+  ) async {
+    var acceptingResponses = true;
+    var updatedSetting = false;
+    final userJson = {
+      'id': 1,
+      'username': 'soil-admin',
+      'email': 'admin@example.com',
+      'role': 'admin',
+      'created_at': '2026-01-01T00:00:00Z',
+    };
+
+    try {
+      await http.runWithClient(
+        () async {
+          await ApiService.instance.login(
+            username: 'soil-admin',
+            password: 'StrongPass1!',
+          );
+          await tester.pumpWidget(
+            const MaterialApp(home: AdminSurveyAnalyticsScreen()),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.text('Eligible cohort'), findsOneWidget);
+          expect(find.text('1 / 20'), findsOneWidget);
+          await tester.tap(find.text('Stop Giving Survey to New Users'));
+          await tester.pumpAndSettle();
+
+          expect(updatedSetting, isTrue);
+          expect(acceptingResponses, isFalse);
+        },
+        () => MockClient((request) async {
+          if (request.url.path.endsWith('/auth/login')) {
+            return http.Response(
+              jsonEncode({'access_token': 'test-token', 'user': userJson}),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/auth/me')) {
+            return http.Response(jsonEncode(userJson), 200);
+          }
+          if (request.url.path.endsWith('/admin/survey/settings')) {
+            acceptingResponses =
+                (jsonDecode(request.body) as Map<String, dynamic>)[
+                  'accept_new_survey_responses'
+                ] as bool;
+            updatedSetting = request.method == 'PATCH';
+            return http.Response(
+              jsonEncode({
+                'survey_active': acceptingResponses,
+                'accept_new_survey_responses': acceptingResponses,
+              }),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/admin/survey/analytics')) {
+            return http.Response(
+              jsonEncode({
+                'eligible_cohort_count': 1,
+                'cohort_limit': 20,
+                'total_submissions': 0,
+                'response_rate_percent': 0,
+                'survey_active': acceptingResponses,
+                'accept_new_survey_responses': acceptingResponses,
+                'questions': [],
+                'recent_responses': [],
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+    } finally {
+      await ApiService.instance.clearSession();
+    }
   });
 
   testWidgets('Heatmap filters do not overflow on a narrow screen', (
@@ -242,9 +474,10 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('My Logs pages the fetched scans without changing the API', (
+  testWidgets('My Logs requests synchronized server-paginated scans', (
     WidgetTester tester,
   ) async {
+    final requests = <Uri>[];
     final scans = [
       for (var id = 1; id <= 11; id++)
         {
@@ -267,19 +500,39 @@ void main() {
         },
     ];
 
-    await http.runWithClient(() async {
-      await tester.pumpWidget(const MaterialApp(home: PreviousLogsScreen()));
-      await tester.pumpAndSettle();
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(const MaterialApp(home: PreviousLogsScreen()));
+        await tester.pumpAndSettle();
 
-      expect(find.text('Page 1 of 2 · 11 total'), findsOneWidget);
-      expect(find.text('Crop 1'), findsOneWidget);
-      expect(find.text('Crop 11'), findsNothing);
-      await tester.tap(find.text('Next').first);
-      await tester.pumpAndSettle();
-      expect(find.text('Page 2 of 2 · 11 total'), findsNWidgets(2));
-      expect(find.text('Crop 11'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    }, () => MockClient((_) async => http.Response(jsonEncode(scans), 200)));
+        expect(find.text('Page 1 of 2 · 11 total'), findsOneWidget);
+        expect(find.text('Crop 1'), findsOneWidget);
+        expect(find.text('Crop 11'), findsNothing);
+        await tester.tap(find.text('Next').first);
+        await tester.pumpAndSettle();
+        expect(find.text('Page 2 of 2 · 11 total'), findsNWidgets(2));
+        expect(find.text('Crop 11'), findsOneWidget);
+        expect(requests.map((uri) => uri.queryParameters['page']), ['1', '2']);
+        expect(tester.takeException(), isNull);
+      },
+      () => MockClient((request) async {
+        requests.add(request.url);
+        final page = int.parse(request.url.queryParameters['page']!);
+        final pageItems = scans.skip((page - 1) * 10).take(10).toList();
+        return http.Response(
+          jsonEncode({
+            'items': pageItems,
+            'total': 11,
+            'page': page,
+            'page_size': 10,
+            'total_pages': 2,
+            'has_next': page == 1,
+            'has_prev': page == 2,
+          }),
+          200,
+        );
+      }),
+    );
   });
 
   testWidgets('New scan defaults to soil-only and loads grouped crop options', (

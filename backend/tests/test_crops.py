@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from pydantic import ValidationError
 from crops import (
     CROP_CATALOG,
     crop_catalog_response,
@@ -11,6 +12,7 @@ from crops import (
 )
 from db import ensure_soil_scan_crop_columns
 from main import (
+    RegisterInput,
     SoilInput,
     _is_cabadbaran_heatmap_scan,
     build_crop_ratings,
@@ -85,6 +87,50 @@ class CropCatalogTests(unittest.TestCase):
         )
         self.assertEqual(soil_only.plant, "soil_only")
         self.assertEqual(crop.plant, "Mais (Corn)")
+
+    def test_scan_inputs_reject_out_of_range_non_finite_and_partial_coordinates(self):
+        valid = {
+            "ph": 6.2,
+            "ec": 0.5,
+            "moisture": 45,
+            "temperature": 28,
+        }
+        for field, value in (
+            ("ph", 14.1),
+            ("ec", -0.1),
+            ("moisture", 100.1),
+            ("temperature", 60.1),
+            ("ph", float("nan")),
+            ("ec", float("inf")),
+        ):
+            with self.subTest(field=field, value=value):
+                with self.assertRaises(ValidationError):
+                    SoilInput(**{**valid, field: value})
+
+        with self.assertRaises(ValidationError):
+            SoilInput(**valid, latitude=9.12)
+
+    def test_registration_inputs_normalize_identity_and_reject_malformed_values(self):
+        user = RegisterInput(
+            username="  Field_User ",
+            email="  Farmer@Example.com ",
+            password="StrongPass1!",
+        )
+        self.assertEqual(user.username, "field_user")
+        self.assertEqual(user.email, "farmer@example.com")
+
+        with self.assertRaises(ValidationError):
+            RegisterInput(
+                username="field user",
+                email="farmer@example.com",
+                password="StrongPass1!",
+            )
+        with self.assertRaises(ValidationError):
+            RegisterInput(
+                username="field_user",
+                email="not-an-email",
+                password="StrongPass1!",
+            )
 
     def test_rate_soil_persists_general_and_crop_specific_scan_metadata(self):
         class FakeSession:

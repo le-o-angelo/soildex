@@ -12,6 +12,7 @@ import '../services/api_service.dart';
 import '../services/ble_soil_probe_source.dart';
 import '../services/manual_soil_probe_source.dart';
 import '../services/soil_probe_source.dart';
+import '../widgets/map_zoom_controls.dart';
 import '../widgets/soil_widgets.dart';
 import 'report_screen.dart';
 
@@ -97,6 +98,12 @@ class _ScanScreenState extends State<ScanScreen>
   }
 
   Future<void> _loadCropCatalog() async {
+    if (mounted && !_cropCatalogLoading) {
+      setState(() {
+        _cropCatalogLoading = true;
+        _cropCatalogError = null;
+      });
+    }
     try {
       final catalog = await ApiService.instance.fetchCropCatalog();
       if (mounted) {
@@ -426,10 +433,14 @@ class _ScanScreenState extends State<ScanScreen>
   String? _coordinateValidator(
     String? value, {
     required String label,
+    required String otherValue,
     required double min,
     required double max,
   }) {
     final text = value?.trim() ?? '';
+    if (text.isEmpty != otherValue.trim().isEmpty) {
+      return 'Provide both latitude and longitude, or leave both blank.';
+    }
     if (text.isEmpty) {
       return null;
     }
@@ -556,6 +567,7 @@ class _ScanScreenState extends State<ScanScreen>
         scanId: int.tryParse(data['scan_id']?.toString() ?? ''),
         cropId: _selectedCropId,
         cropRatings: cropRatingsFromJson(data['crop_ratings']),
+        surveyInvitationAvailable: data['survey_invitation_available'] == true,
       );
 
       saveScan(scan);
@@ -780,12 +792,24 @@ class _ScanScreenState extends State<ScanScreen>
                     else if (_cropCatalogError != null)
                       Padding(
                         padding: const EdgeInsets.only(top: 6),
-                        child: Text(
-                          'Crop list unavailable: $_cropCatalogError. '
-                          'Soil-only analysis is still available.',
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                          ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Crop list unavailable: $_cropCatalogError. '
+                              'Soil-only analysis is still available.',
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: _cropCatalogLoading
+                                  ? null
+                                  : _loadCropCatalog,
+                              icon: const Icon(Icons.refresh),
+                              label: const Text('Retry crop list'),
+                            ),
+                          ],
                         ),
                       )
                     else if (selectedCropNote != null &&
@@ -884,6 +908,7 @@ class _ScanScreenState extends State<ScanScreen>
                                 validator: (value) => _coordinateValidator(
                                   value,
                                   label: 'Latitude',
+                                  otherValue: _longitudeController.text,
                                   min: -90,
                                   max: 90,
                                 ),
@@ -907,6 +932,7 @@ class _ScanScreenState extends State<ScanScreen>
                                 validator: (value) => _coordinateValidator(
                                   value,
                                   label: 'Longitude',
+                                  otherValue: _latitudeController.text,
                                   min: -180,
                                   max: 180,
                                 ),
@@ -1010,32 +1036,10 @@ class _ScanScreenState extends State<ScanScreen>
                                 Positioned(
                                   left: 8,
                                   bottom: 8,
-                                  child: Material(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .surface,
-                                    borderRadius: BorderRadius.circular(10),
-                                    elevation: 3,
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        IconButton(
-                                          tooltip: 'Zoom in',
-                                          onPressed: () => _zoomMap(1),
-                                          icon: const Icon(Icons.add),
-                                        ),
-                                        IconButton(
-                                          tooltip: 'Zoom out',
-                                          onPressed: () => _zoomMap(-1),
-                                          icon: const Icon(Icons.remove),
-                                        ),
-                                        IconButton(
-                                          tooltip: 'Reset map',
-                                          onPressed: _resetMapView,
-                                          icon: const Icon(Icons.my_location),
-                                        ),
-                                      ],
-                                    ),
+                                  child: MapZoomControls(
+                                    onZoomIn: () => _zoomMap(1),
+                                    onZoomOut: () => _zoomMap(-1),
+                                    onReset: _resetMapView,
                                   ),
                                 ),
                               ],
@@ -1120,6 +1124,9 @@ String? _numberInRange(
   final parsed = double.tryParse(text);
   if (parsed == null) {
     return '$label must be a number.';
+  }
+  if (!parsed.isFinite) {
+    return '$label must be a finite number.';
   }
   if (parsed < min || parsed > max) {
     return '$label must be between $min and $max.';

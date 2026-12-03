@@ -36,6 +36,7 @@ class SoilScan {
     this.latitude,
     this.longitude,
     this.cropRatings = const {},
+    this.surveyInvitationAvailable = false,
   });
 
   final int? scanId;
@@ -44,6 +45,7 @@ class SoilScan {
   final double? latitude;
   final double? longitude;
   final Map<String, CropRating> cropRatings;
+  final bool surveyInvitationAvailable;
   final String cropName;
   final double ph;
   final double ec;

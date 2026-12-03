@@ -404,6 +404,25 @@ void main() {
       () => reading.toApiPayload(submitForReview: true),
       throwsArgumentError,
     );
+    expect(
+      () => SoilSampleReading(
+        ph: double.nan,
+        ec: 1,
+        moisture: 50,
+        temperature: 20,
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => SoilSampleReading(
+        ph: 6,
+        ec: 1,
+        moisture: 50,
+        temperature: 20,
+        latitude: 9.12,
+      ),
+      throwsArgumentError,
+    );
   });
 
   test(

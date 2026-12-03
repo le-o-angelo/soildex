@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 import '../models/soil_models.dart';
 import '../services/api_service.dart';
 import '../widgets/crop_rankings_button.dart';
+import '../widgets/map_zoom_controls.dart';
 import '../widgets/soil_widgets.dart';
 
 enum _HeatmapParameter { grade, temperature, ec, moisture, ph }
@@ -484,30 +485,10 @@ class _CabadbaranHeatmapScreenState extends State<CabadbaranHeatmapScreen> {
         Positioned(
           top: 100,
           right: 10,
-          child: Material(
-            color: Theme.of(context).colorScheme.surface,
-            borderRadius: BorderRadius.circular(10),
-            elevation: 3,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  tooltip: 'Zoom in',
-                  onPressed: () => _zoomMap(1),
-                  icon: const Icon(Icons.add),
-                ),
-                IconButton(
-                  tooltip: 'Zoom out',
-                  onPressed: () => _zoomMap(-1),
-                  icon: const Icon(Icons.remove),
-                ),
-                IconButton(
-                  tooltip: 'Reset map',
-                  onPressed: _resetMap,
-                  icon: const Icon(Icons.my_location),
-                ),
-              ],
-            ),
+          child: MapZoomControls(
+            onZoomIn: () => _zoomMap(1),
+            onZoomOut: () => _zoomMap(-1),
+            onReset: _resetMap,
           ),
         ),
       ],

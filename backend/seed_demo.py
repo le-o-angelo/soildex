@@ -202,6 +202,7 @@ def get_or_create_users(db: Session, password: str) -> dict[str, User]:
         )
         db.add(user)
         db.flush()
+        user.registration_order = -user.id
         users[username] = user
     return users
 
@@ -327,21 +328,18 @@ def verify_seeded_crop_ratings(db: Session, users: dict[str, User]) -> int:
                 "summary",
             }.issubset(rating):
                 raise RuntimeError(
-                    f"Seeded scan {scan.id} has an incomplete rating for "
-                    f"{crop_id}."
+                    f"Seeded scan {scan.id} has an incomplete rating for {crop_id}."
                 )
             if (
                 not isinstance(rating["score"], (int, float))
                 or not 0 <= rating["score"] <= 100
                 or rating["grade"] not in {"A+", "A", "B+", "B", "C", "D", "F"}
-                or rating["plant_category"]
-                != _CROPS_BY_ID[crop_id].plant_category
+                or rating["plant_category"] != _CROPS_BY_ID[crop_id].plant_category
                 or not isinstance(rating["summary"], str)
                 or not rating["summary"].strip()
             ):
                 raise RuntimeError(
-                    f"Seeded scan {scan.id} has an invalid rating for "
-                    f"{crop_id}."
+                    f"Seeded scan {scan.id} has an invalid rating for {crop_id}."
                 )
         verified_count += 1
     return verified_count
@@ -361,9 +359,7 @@ def seed_micro_zone_scans(
 ) -> int:
     seeded_count = 0
     for zone_index, zone in enumerate(MICRO_ZONES):
-        for sample_index, (lat_offset, lon_offset) in enumerate(
-            MICRO_ZONE_OFFSETS
-        ):
+        for sample_index, (lat_offset, lon_offset) in enumerate(MICRO_ZONE_OFFSETS):
             latitude = round(zone.center_latitude + lat_offset, 6)
             longitude = round(zone.center_longitude + lon_offset, 6)
             crop_id = zone.crop_ids[sample_index]
@@ -395,14 +391,10 @@ def seed_micro_zone_scans(
                     plant=crop.name if crop else None,
                     crop_type=crop.id if crop else "soil_only",
                     plant_category=crop.plant_category if crop else None,
-                    crop_ratings=build_crop_ratings(
-                        ph, ec, moisture, temperature
-                    ),
+                    crop_ratings=build_crop_ratings(ph, ec, moisture, temperature),
                     latitude=latitude,
                     longitude=longitude,
-                    location=WKTElement(
-                        f"POINT({longitude} {latitude})", srid=4326
-                    ),
+                    location=WKTElement(f"POINT({longitude} {latitude})", srid=4326),
                     submission_status="approved",
                     reviewed_by=agronomist_ids[
                         (zone_index + sample_index) % len(agronomist_ids)
@@ -415,8 +407,7 @@ def seed_micro_zone_scans(
                     result={
                         **build_result(ph, ec, moisture, temperature, crop),
                         "location_label": (
-                            f"{zone.barangay}, Cabadbaran City "
-                            f"({zone.name})"
+                            f"{zone.barangay}, Cabadbaran City ({zone.name})"
                         ),
                         "demo_micro_zone": zone.name,
                     },
@@ -466,9 +457,7 @@ def seed_pending_scans(
                 scans_by_index[index] = scan
                 break
     unindexed_existing = [
-        scan
-        for scan in existing_scans
-        if scan not in scans_by_index.values()
+        scan for scan in existing_scans if scan not in scans_by_index.values()
     ]
     if unindexed_existing:
         return existing_scans
@@ -506,8 +495,7 @@ def seed_pending_scans(
             location=WKTElement(f"POINT({longitude} {latitude})", srid=4326),
             submission_status="pending_review",
             review_notes=(
-                f"Demo pending curation: item {index + 1:02d}: "
-                "verify sensor readings."
+                f"Demo pending curation: item {index + 1:02d}: verify sensor readings."
             ),
             result={
                 **build_result(ph, ec, moisture, temperature, crop),
@@ -540,29 +528,47 @@ def seed_issue_reports(
             IssueReport.description.like("Demo issue report [SoilDex seed]: %"),
         )
     ).all()
-    issues_by_description = {
-        issue.description: issue for issue in existing_issues
-    }
+    issues_by_description = {issue.description: issue for issue in existing_issues}
 
     templates = (
         ("Sensor / BLE Error", "BLE readings dropped during a field capture.", "open"),
-        ("GPS / Map Issue", "Map pin shifted from the recorded field boundary.", "open"),
+        (
+            "GPS / Map Issue",
+            "Map pin shifted from the recorded field boundary.",
+            "open",
+        ),
         (
             "Incorrect Soil Rating",
             "The displayed grade differs from the field test notes.",
             "resolved",
         ),
         ("App Bug", "The scan form briefly froze after saving.", "open"),
-        ("Sensor / BLE Error", "Moisture probe returned an intermittent value.", "resolved"),
-        ("GPS / Map Issue", "Location permission was denied on the first attempt.", "open"),
+        (
+            "Sensor / BLE Error",
+            "Moisture probe returned an intermittent value.",
+            "resolved",
+        ),
+        (
+            "GPS / Map Issue",
+            "Location permission was denied on the first attempt.",
+            "open",
+        ),
         (
             "Incorrect Soil Rating",
             "Please review the salinity interpretation for this plot.",
             "open",
         ),
         ("App Bug", "A report card did not refresh after review.", "resolved"),
-        ("Sensor / BLE Error", "Probe calibration prompt appeared unexpectedly.", "open"),
-        ("GPS / Map Issue", "Saved coordinates need confirmation from the farmer.", "resolved"),
+        (
+            "Sensor / BLE Error",
+            "Probe calibration prompt appeared unexpectedly.",
+            "open",
+        ),
+        (
+            "GPS / Map Issue",
+            "Saved coordinates need confirmation from the farmer.",
+            "resolved",
+        ),
         (
             "Incorrect Soil Rating",
             "The crop-specific suitability result needs expert confirmation.",
@@ -577,9 +583,7 @@ def seed_issue_reports(
     ]
     issues = []
     for index, (category, description, issue_status) in enumerate(templates):
-        seeded_description = (
-            f"Demo issue report [SoilDex seed]: {description}"
-        )
+        seeded_description = f"Demo issue report [SoilDex seed]: {description}"
         existing_issue = issues_by_description.get(seeded_description)
         if existing_issue is not None:
             issues.append(existing_issue)
@@ -632,8 +636,7 @@ def seed_issue_reports(
                     event_type="ISSUE_REPORTED",
                     title=f"Demo issue: {issue.category}",
                     message=(
-                        f"Demo issue #{issue.id} is {issue.status}: "
-                        f"{issue.description}"
+                        f"Demo issue #{issue.id} is {issue.status}: {issue.description}"
                     ),
                     action_route="/issue-logs",
                     reference_id=issue.id,
@@ -656,8 +659,7 @@ def seed_issue_reports(
                     event_type="ISSUE_RESOLVED",
                     title="Demo issue: resolved",
                     message=(
-                        f"Demo issue #{issue.id} was resolved: "
-                        f"{issue.resolution_notes}"
+                        f"Demo issue #{issue.id} was resolved: {issue.resolution_notes}"
                     ),
                     action_route="/issue-logs",
                     reference_id=issue.id,
@@ -784,8 +786,7 @@ def seed_audit_logs(
             "soil_scan",
             approved_scan.id,
             "Demo administrator corrected a sensor reading.",
-            (approved_scan.reviewed_at or approved_scan.created_at)
-            + timedelta(days=1),
+            (approved_scan.reviewed_at or approved_scan.created_at) + timedelta(days=1),
         ),
     ]
     for action, actor, target_type, target_id, description, created_at in events:
@@ -828,15 +829,11 @@ def _add_demo_scan(
     created_at: datetime,
 ) -> int:
     user = users[
-        DEMO_USERS[
-            (barangay_index + sample_index + period_index) % len(DEMO_USERS)
-        ][0]
+        DEMO_USERS[(barangay_index + sample_index + period_index) % len(DEMO_USERS)][0]
     ]
-    reading_variation = (period_index % 5 - 2)
+    reading_variation = period_index % 5 - 2
     ph = round(
-        PH_BASE[barangay_index]
-        + PH_OFFSETS[sample_index]
-        + reading_variation * 0.04,
+        PH_BASE[barangay_index] + PH_OFFSETS[sample_index] + reading_variation * 0.04,
         2,
     )
     ec = round(
@@ -938,17 +935,13 @@ def main() -> None:
                 micro_zone_scans,
             ) = seed_scans(db, users)
             db.flush()
-            pending_scans = seed_pending_scans(
-                db, users, datetime.now(timezone.utc)
-            )
+            pending_scans = seed_pending_scans(db, users, datetime.now(timezone.utc))
             issues = seed_issue_reports(
                 db, users, pending_scans, datetime.now(timezone.utc)
             )
             approved_scan = db.scalars(
                 select(SoilScan)
-                .where(
-                    SoilScan.review_notes.like("Demo agronomist review for %")
-                )
+                .where(SoilScan.review_notes.like("Demo agronomist review for %"))
                 .order_by(SoilScan.id.asc())
                 .limit(1)
             ).first()

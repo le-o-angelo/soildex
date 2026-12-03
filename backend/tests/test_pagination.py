@@ -9,6 +9,7 @@ from main import (
     admin_audit_logs,
     admin_scans,
     admin_users,
+    get_scans,
     get_issue_reports,
     pending_expert_scans,
 )
@@ -79,7 +80,9 @@ class PaginationRouteTests(unittest.TestCase):
             created_at=now,
         )
         issue = SimpleNamespace(id=15)
-        page_request = lambda path: make_request(path)
+
+        def page_request(path):
+            return make_request(path)
 
         with (
             patch("main.user_response", return_value={"id": user.id}),
@@ -87,6 +90,14 @@ class PaginationRouteTests(unittest.TestCase):
             patch("main.issue_response", return_value={"id": issue.id}),
         ):
             responses = [
+                get_scans(
+                    request=page_request("/scans"),
+                    scope="mine",
+                    page=2,
+                    page_size=5,
+                    db=FakeSession([scan]),
+                    user=user,
+                ),
                 admin_users(
                     request=page_request("/admin/users"),
                     page=2,
@@ -164,6 +175,20 @@ class PaginationRouteTests(unittest.TestCase):
                 _=user,
             )
         self.assertEqual(response, [{"id": user.id}])
+
+    def test_my_scans_legacy_response_stays_a_list_without_page_parameters(self):
+        user = SimpleNamespace(id=3, role="user")
+        scan = SimpleNamespace(id=9)
+        with patch("main.scan_response", return_value={"id": scan.id}):
+            response = get_scans(
+                request=make_request("/scans", query_string=b""),
+                scope="mine",
+                page=1,
+                page_size=10,
+                db=FakeSession([scan]),
+                user=user,
+            )
+        self.assertEqual(response, [{"id": scan.id}])
 
 
 if __name__ == "__main__":

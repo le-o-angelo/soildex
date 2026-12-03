@@ -6,6 +6,8 @@ import '../models/mock_data.dart';
 import '../models/soil_models.dart' show CropRating;
 import 'dashboard_screen.dart';
 import '../widgets/crop_rankings_button.dart';
+import '../widgets/map_zoom_controls.dart';
+import '../widgets/survey_prompt_card.dart';
 
 /// Shows one finished scan: numbers, grades, texture, and advice.
 class ReportScreen extends StatelessWidget {
@@ -68,6 +70,10 @@ class ReportScreen extends StatelessWidget {
                     ],
                   ),
                 ),
+              ],
+              if (scan.surveyInvitationAvailable) ...[
+                const SizedBox(height: 12),
+                const SurveyPromptCard(initiallyAvailable: true),
               ],
               const SizedBox(height: 16),
               Card(
@@ -293,8 +299,7 @@ class _LogLocationSectionState extends State<_LogLocationSection> {
                         ),
                         children: [
                           TileLayer(
-                            urlTemplate:
-                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                            urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                             userAgentPackageName: 'com.example.soildex',
                           ),
                           MarkerLayer(
@@ -319,26 +324,10 @@ class _LogLocationSectionState extends State<_LogLocationSection> {
                       Positioned(
                         top: 8,
                         right: 8,
-                        child: Column(
-                          children: [
-                            _MapControlButton(
-                              tooltip: 'Zoom in',
-                              icon: Icons.add,
-                              onPressed: () => _zoomBy(1),
-                            ),
-                            const SizedBox(height: 4),
-                            _MapControlButton(
-                              tooltip: 'Zoom out',
-                              icon: Icons.remove,
-                              onPressed: () => _zoomBy(-1),
-                            ),
-                            const SizedBox(height: 4),
-                            _MapControlButton(
-                              tooltip: 'Reset map',
-                              icon: Icons.my_location,
-                              onPressed: _resetMap,
-                            ),
-                          ],
+                        child: MapZoomControls(
+                          onZoomIn: () => _zoomBy(1),
+                          onZoomOut: () => _zoomBy(-1),
+                          onReset: _resetMap,
                         ),
                       ),
                     ],
@@ -347,33 +336,6 @@ class _LogLocationSectionState extends State<_LogLocationSection> {
               ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _MapControlButton extends StatelessWidget {
-  const _MapControlButton({
-    required this.tooltip,
-    required this.icon,
-    required this.onPressed,
-  });
-
-  final String tooltip;
-  final IconData icon;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Theme.of(context).colorScheme.surface,
-      borderRadius: BorderRadius.circular(8),
-      elevation: 2,
-      child: IconButton(
-        tooltip: tooltip,
-        onPressed: onPressed,
-        visualDensity: VisualDensity.compact,
-        icon: Icon(icon),
       ),
     );
   }

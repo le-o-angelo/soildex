@@ -4,10 +4,28 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseSigningValues = mapOf(
+    "SOILDEX_ANDROID_KEYSTORE_PATH" to System.getenv("SOILDEX_ANDROID_KEYSTORE_PATH"),
+    "SOILDEX_ANDROID_KEY_ALIAS" to System.getenv("SOILDEX_ANDROID_KEY_ALIAS"),
+    "SOILDEX_ANDROID_KEYSTORE_PASSWORD" to
+        System.getenv("SOILDEX_ANDROID_KEYSTORE_PASSWORD"),
+    "SOILDEX_ANDROID_KEY_PASSWORD" to System.getenv("SOILDEX_ANDROID_KEY_PASSWORD"),
+)
+
 android {
     namespace = "com.example.soildex"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
+
+    signingConfigs {
+        create("release") {
+            storeFile = releaseSigningValues["SOILDEX_ANDROID_KEYSTORE_PATH"]
+                ?.let { file(it) }
+            keyAlias = releaseSigningValues["SOILDEX_ANDROID_KEY_ALIAS"]
+            storePassword = releaseSigningValues["SOILDEX_ANDROID_KEYSTORE_PASSWORD"]
+            keyPassword = releaseSigningValues["SOILDEX_ANDROID_KEY_PASSWORD"]
+        }
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -31,9 +49,7 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }
@@ -46,4 +62,22 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+gradle.taskGraph.whenReady {
+    val releaseBuildRequested = allTasks.any { task ->
+        task.name.contains("Release", ignoreCase = true)
+    }
+    val missingSigningValues = releaseSigningValues
+        .filterValues { it.isNullOrBlank() }
+        .keys
+    val keystorePath = releaseSigningValues["SOILDEX_ANDROID_KEYSTORE_PATH"]
+    if (releaseBuildRequested && missingSigningValues.isNotEmpty()) {
+        throw GradleException(
+            "Set ${missingSigningValues.joinToString()} to sign a release APK."
+        )
+    }
+    if (releaseBuildRequested && keystorePath != null && !file(keystorePath).isFile) {
+        throw GradleException("The configured Android keystore file was not found.")
+    }
 }

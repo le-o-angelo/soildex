@@ -14,7 +14,14 @@ from geoalchemy2.elements import WKTElement
 import joblib
 import pandas as pd
 from passlib.context import CryptContext
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
@@ -37,9 +44,27 @@ from db import (
     engine,
     ensure_postgis_extension,
     ensure_soil_scan_crop_columns,
+    ensure_user_registration_order,
     get_db,
 )
-from models import AuditLog, IssueReport, Notification, SoilScan, User
+from models import (
+    AuditLog,
+    IssueReport,
+    Notification,
+    SoilScan,
+    SurveyInvitation,
+    SurveyResponse,
+    User,
+)
+from survey import (
+    allocate_registration_order,
+    build_survey_analytics,
+    ensure_first_scan_invitation,
+    ensure_survey_settings,
+    set_survey_acceptance,
+    survey_status_response,
+)
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
@@ -47,7 +72,9 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     ensure_postgis_extension()
     Base.metadata.create_all(bind=engine)
     ensure_soil_scan_crop_columns()
+    ensure_user_registration_order()
     with SessionLocal() as db:
+        ensure_survey_settings(db)
         backfill_scan_crop_ratings(db)
     seed_default_admin()
     yield
@@ -176,17 +203,27 @@ CROP_TO_CATEGORY = {
 
 # Define the exact JSON data Flutter will send
 class SoilInput(BaseModel):
-    ph: float
-    moisture: float
-    ec: float
-    temperature: float
+    model_config = ConfigDict(extra="forbid")
+
+    ph: float = Field(ge=0, le=14, allow_inf_nan=False)
+    moisture: float = Field(ge=0, le=100, allow_inf_nan=False)
+    ec: float = Field(ge=0, le=20, allow_inf_nan=False)
+    temperature: float = Field(ge=-10, le=60, allow_inf_nan=False)
     plant: Optional[str] = Field(
         default=None,
         validation_alias=AliasChoices("plant", "crop_type", "plant_type"),
     )
-    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
-    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: Optional[float] = Field(
+        default=None, ge=-180, le=180, allow_inf_nan=False
+    )
     submit_for_review: bool = False
+
+    @model_validator(mode="after")
+    def validate_coordinate_pair(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Latitude and longitude must be provided together")
+        return self
 
 
 class RegisterInput(BaseModel):
@@ -195,6 +232,25 @@ class RegisterInput(BaseModel):
     username: str = Field(min_length=3, max_length=80)
     email: str = Field(min_length=3, max_length=255)
     password: str = Field(min_length=8, max_length=72)
+
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, username: str) -> str:
+        normalized = username.strip().lower()
+        if not re.fullmatch(r"[a-z0-9._-]{3,80}", normalized):
+            raise ValueError(
+                "Username must contain 3 to 80 letters, numbers, dots, "
+                "underscores, or hyphens"
+            )
+        return normalized
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, email: str) -> str:
+        normalized = email.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized):
+            raise ValueError("Enter a valid email address")
+        return normalized
 
     @field_validator("password")
     @classmethod
@@ -254,12 +310,16 @@ class ResolveIssueInput(BaseModel):
 class AdminScanOverrideInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    ph: Optional[float] = None
-    ec: Optional[float] = None
-    moisture: Optional[float] = None
-    temperature: Optional[float] = None
-    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
-    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
+    ph: Optional[float] = Field(default=None, ge=0, le=14, allow_inf_nan=False)
+    ec: Optional[float] = Field(default=None, ge=0, le=20, allow_inf_nan=False)
+    moisture: Optional[float] = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    temperature: Optional[float] = Field(
+        default=None, ge=-10, le=60, allow_inf_nan=False
+    )
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: Optional[float] = Field(
+        default=None, ge=-180, le=180, allow_inf_nan=False
+    )
     submission_status: Optional[
         Literal["personal_only", "pending_review", "approved", "rejected"]
     ] = None
@@ -269,11 +329,21 @@ class AdminScanOverrideInput(BaseModel):
 class SubmitScanForReviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
-    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: Optional[float] = Field(
+        default=None, ge=-180, le=180, allow_inf_nan=False
+    )
+
+    @model_validator(mode="after")
+    def validate_coordinate_pair(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Latitude and longitude must be provided together")
+        return self
 
 
 class LoginInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     username: str = Field(min_length=1, max_length=255)
     password: str = Field(min_length=1, max_length=72)
 
@@ -283,6 +353,31 @@ class LoginInput(BaseModel):
         if len(password.encode("utf-8")) > 72:
             raise ValueError("Password must be at most 72 UTF-8 bytes")
         return password
+
+
+class SurveyResponseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scan_flow_ease: int = Field(ge=1, le=5)
+    ranking_clarity: int = Field(ge=1, le=5)
+    map_usability: int = Field(ge=1, le=5)
+    decision_usefulness: int = Field(ge=1, le=5)
+    overall_satisfaction: int = Field(ge=1, le=5)
+    comment: Optional[str] = Field(default=None, max_length=1000)
+
+    @field_validator("comment")
+    @classmethod
+    def normalize_comment(cls, comment: Optional[str]) -> Optional[str]:
+        if comment is None:
+            return None
+        normalized = comment.strip()
+        return normalized or None
+
+
+class SurveySettingsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    accept_new_survey_responses: bool
 
 
 def get_jwt_secret() -> str:
@@ -535,7 +630,11 @@ def create_access_token(user: User) -> str:
     expires_minutes = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
     now = datetime.now(timezone.utc)
     return jwt.encode(
-        {"sub": str(user.id), "iat": now, "exp": now + timedelta(minutes=expires_minutes)},
+        {
+            "sub": str(user.id),
+            "iat": now,
+            "exp": now + timedelta(minutes=expires_minutes),
+        },
         secret,
         algorithm="HS256",
     )
@@ -656,6 +755,7 @@ def register(data: RegisterInput, db: Session = Depends(get_db)):
         email=email,
         password_hash=password_context.hash(data.password),
         role="user",
+        registration_order=allocate_registration_order(db),
     )
     db.add(user)
     try:
@@ -709,6 +809,84 @@ def login(data: LoginInput, db: Session = Depends(get_db)):
 @app.get("/auth/me")
 def get_me(user: User = Depends(get_current_user)):
     return user_response(user)
+
+
+@app.get("/survey/status")
+def get_survey_status(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    result = survey_status_response(db, user)
+    db.commit()
+    return result
+
+
+@app.post("/survey/dismiss")
+def dismiss_survey(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    invitation = db.scalar(
+        select(SurveyInvitation)
+        .where(SurveyInvitation.user_id == user.id)
+        .with_for_update()
+    )
+    if invitation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No feedback survey invitation is available",
+        )
+    if invitation.status == "submitted":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This feedback survey has already been submitted",
+        )
+    invitation.status = "dismissed"
+    db.commit()
+    return {"dismissed": True}
+
+
+@app.post("/survey/responses", status_code=status.HTTP_201_CREATED)
+def submit_survey_response(
+    data: SurveyResponseInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    invitation = db.scalar(
+        select(SurveyInvitation)
+        .where(SurveyInvitation.user_id == user.id)
+        .with_for_update()
+    )
+    if invitation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No feedback survey invitation is available",
+        )
+    if invitation.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This feedback survey is no longer available",
+        )
+
+    response = SurveyResponse(
+        invitation_id=invitation.id,
+        user_id=user.id,
+        scan_id=invitation.scan_id,
+        **data.model_dump(),
+    )
+    invitation.status = "submitted"
+    db.add(response)
+    db.flush()
+    write_audit_log(
+        db,
+        actor=user,
+        action="SURVEY_RESPONSE_SUBMITTED",
+        target_type="survey_response",
+        target_id=response.id,
+        details={"scan_id": invitation.scan_id},
+    )
+    db.commit()
+    return {"submitted": True}
 
 
 @app.get("/notifications")
@@ -864,9 +1042,7 @@ def get_issue_reports(
     if filters:
         query = query.where(*filters)
         count_query = count_query.where(*filters)
-    ordered_query = query.order_by(
-        IssueReport.created_at.desc(), IssueReport.id.desc()
-    )
+    ordered_query = query.order_by(IssueReport.created_at.desc(), IssueReport.id.desc())
     if _wants_paginated_response(
         request, (search_term or None, status_filter, category)
     ):
@@ -928,9 +1104,9 @@ def predict_for_category(data: SoilInput, category: str) -> float:
 def _predict_sensor_values(
     ph: float, ec: float, moisture: float, temperature: float, category: str
 ) -> float:
-    return _predict_category_scores(
-        ph, ec, moisture, temperature, (category,)
-    )[category]
+    return _predict_category_scores(ph, ec, moisture, temperature, (category,))[
+        category
+    ]
 
 
 def _predict_category_scores(
@@ -949,9 +1125,7 @@ def _predict_category_scores(
                 "soil_temp_c": temperature,
                 "plant_category_cereal": 1 if category == "cereal" else 0,
                 "plant_category_legume": 1 if category == "legume" else 0,
-                "plant_category_vegetable": (
-                    1 if category == "vegetable" else 0
-                ),
+                "plant_category_vegetable": (1 if category == "vegetable" else 0),
             }
             for category in categories
         ]
@@ -975,9 +1149,7 @@ def evaluate_crop_suitability(
     model_score = _predict_sensor_values(
         ph, ec, moisture, temperature, crop.plant_category
     )
-    score = _score_crop_conditions(
-        ph, ec, moisture, temperature, crop, model_score
-    )
+    score = _score_crop_conditions(ph, ec, moisture, temperature, crop, model_score)
     return {
         "score": score,
         "grade": crop_suitability_grade(score),
@@ -999,9 +1171,7 @@ def _score_crop_conditions(
     crop: Crop,
     model_score: float,
 ) -> float:
-    environment_score = crop_environment_score(
-        ph, ec, moisture, temperature, crop
-    )
+    environment_score = crop_environment_score(ph, ec, moisture, temperature, crop)
     score = model_score * 0.30 + environment_score * 0.70
     # Cap severe drought, waterlogging, and salinity so stress is visible.
     if crop.id in _WET_TOLERANT_CROP_IDS and moisture < 25:
@@ -1035,9 +1205,7 @@ def _build_crop_ratings(
             "score": score,
             "grade": crop_suitability_grade(score),
             "plant_category": crop.plant_category,
-            "summary": crop_suitability_reason(
-                ph, ec, moisture, temperature, crop
-            ),
+            "summary": crop_suitability_reason(ph, ec, moisture, temperature, crop),
         }
     return ratings
 
@@ -1052,16 +1220,13 @@ def build_crop_ratings(
         temperature,
         ("cereal", "legume", "vegetable"),
     )
-    return _build_crop_ratings(
-        ph, ec, moisture, temperature, category_scores
-    )
+    return _build_crop_ratings(ph, ec, moisture, temperature, category_scores)
 
 
 def ensure_scan_crop_ratings(scan: SoilScan) -> bool:
     required_crop_ids = {crop.id for crop in CROP_CATALOG}
-    if (
-        isinstance(scan.crop_ratings, dict)
-        and required_crop_ids.issubset(scan.crop_ratings)
+    if isinstance(scan.crop_ratings, dict) and required_crop_ids.issubset(
+        scan.crop_ratings
     ):
         return False
     scan.crop_ratings = build_crop_ratings(
@@ -1100,7 +1265,9 @@ def build_remediation_tip(data: SoilInput) -> str:
         tips.append("Salinity (EC) is elevated; leaching with clean water may help.")
 
     if data.temperature > 35:
-        tips.append("Soil temperature is high; surface mulch can help cool the root zone.")
+        tips.append(
+            "Soil temperature is high; surface mulch can help cool the root zone."
+        )
     elif data.temperature < 15:
         tips.append("Soil temperature is cool; germination or growth may slow down.")
 
@@ -1116,9 +1283,7 @@ def rate_soil(
     db: Session = Depends(get_db),
     user: Optional[User] = Depends(get_optional_current_user),
 ):
-    if data.submit_for_review and (
-        data.latitude is None or data.longitude is None
-    ):
+    if data.submit_for_review and (data.latitude is None or data.longitude is None):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Latitude and longitude are required to submit for review",
@@ -1179,11 +1344,7 @@ def rate_soil(
             "overall_grade": general_grade,
             "general_rating_percent": general_score,
             "general_grade": general_grade,
-            **(
-                {"suitability_reason": score_data["summary"]}
-                if crop
-                else {}
-            ),
+            **({"suitability_reason": score_data["summary"]} if crop else {}),
             "status": (
                 "Optimal"
                 if score_data["score"] >= 75
@@ -1265,14 +1426,25 @@ def rate_soil(
             target_id=scan.id,
             details={"submission_status": scan.submission_status},
         )
+    invitation = ensure_first_scan_invitation(db, user) if user is not None else None
     db.commit()
     db.refresh(scan)
-    return {**result, "scan_id": scan.id, "crop_ratings": crop_ratings}
+    return {
+        **result,
+        "scan_id": scan.id,
+        "crop_ratings": crop_ratings,
+        "survey_invitation_available": (
+            invitation is not None and invitation.status == "pending"
+        ),
+    }
 
 
 @app.get("/scans")
 def get_scans(
+    request: Request,
     scope: str = Query(default="mine", pattern="^(mine|all)$"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=100),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -1281,8 +1453,15 @@ def get_scans(
     statement = select(SoilScan).order_by(
         SoilScan.created_at.desc(), SoilScan.id.desc()
     )
+    count_query = select(func.count(SoilScan.id))
     if scope != "all":
         statement = statement.where(SoilScan.user_id == user.id)
+        count_query = count_query.where(SoilScan.user_id == user.id)
+    if _wants_paginated_response(request):
+        scans, metadata = _paginate_query(
+            db, statement, count_query, page=page, page_size=page_size
+        )
+        return {**metadata, "items": [scan_response(scan) for scan in scans]}
     return [scan_response(scan) for scan in db.scalars(statement).all()]
 
 
@@ -1457,6 +1636,40 @@ def admin_overview(
     }
 
 
+@app.get("/admin/survey/analytics")
+def admin_survey_analytics(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_admin_user),
+):
+    return build_survey_analytics(db)
+
+
+@app.patch("/admin/survey/settings")
+def update_survey_settings(
+    data: SurveySettingsInput,
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_admin_user),
+):
+    settings = set_survey_acceptance(
+        db,
+        accepted=data.accept_new_survey_responses,
+        admin_id=admin.id,
+    )
+    write_audit_log(
+        db,
+        actor=admin,
+        action="SURVEY_ACCEPTANCE_CHANGED",
+        target_type="survey_settings",
+        target_id=settings.id,
+        details={"accept_new_survey_responses": (settings.accept_new_survey_responses)},
+    )
+    db.commit()
+    return {
+        "survey_active": settings.accept_new_survey_responses,
+        "accept_new_survey_responses": settings.accept_new_survey_responses,
+    }
+
+
 @app.get("/admin/users")
 def admin_users(
     request: Request,
@@ -1473,9 +1686,7 @@ def admin_users(
     search_term = search.strip() if search else ""
     if search_term:
         pattern = f"%{search_term}%"
-        filters.append(
-            or_(User.username.ilike(pattern), User.email.ilike(pattern))
-        )
+        filters.append(or_(User.username.ilike(pattern), User.email.ilike(pattern)))
     if role is not None:
         filters.append(User.role == role)
     if filters:
@@ -1590,16 +1801,12 @@ def admin_scans(
                 "reviewer_username": (
                     scan.reviewer.username if scan.reviewer else None
                 ),
-                "reviewer_email": (
-                    scan.reviewer.email if scan.reviewer else None
-                ),
+                "reviewer_email": (scan.reviewer.email if scan.reviewer else None),
             }
             for scan in scans
         ]
 
-    if _wants_paginated_response(
-        request, (search_term or None, status_filter)
-    ):
+    if _wants_paginated_response(request, (search_term or None, status_filter)):
         scans, metadata = _paginate_query(
             db, ordered_query, count_query, page=page, page_size=page_size
         )
@@ -1656,9 +1863,7 @@ def admin_audit_logs(
             for entry in logs
         ]
 
-    if _wants_paginated_response(
-        request, (search_term or None, action_term or None)
-    ):
+    if _wants_paginated_response(request, (search_term or None, action_term or None)):
         logs, metadata = _paginate_query(
             db, ordered_query, count_query, page=page, page_size=page_size
         )
@@ -1698,6 +1903,13 @@ def admin_override_scan(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="submission_status cannot be null",
+        )
+    latitude = provided_values.get("latitude", scan.latitude)
+    longitude = provided_values.get("longitude", scan.longitude)
+    if (latitude is None) != (longitude is None):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Latitude and longitude must be set or cleared together",
         )
 
     before = {field: getattr(scan, field) for field in provided_values}
@@ -1744,12 +1956,16 @@ def pending_expert_scans(
     db: Session = Depends(get_db),
     _: User = Depends(get_expert_user),
 ):
-    query = select(SoilScan).outerjoin(
-        User, SoilScan.user_id == User.id
-    ).where(SoilScan.submission_status == "pending_review")
-    count_query = select(func.count(SoilScan.id)).outerjoin(
-        User, SoilScan.user_id == User.id
-    ).where(SoilScan.submission_status == "pending_review")
+    query = (
+        select(SoilScan)
+        .outerjoin(User, SoilScan.user_id == User.id)
+        .where(SoilScan.submission_status == "pending_review")
+    )
+    count_query = (
+        select(func.count(SoilScan.id))
+        .outerjoin(User, SoilScan.user_id == User.id)
+        .where(SoilScan.submission_status == "pending_review")
+    )
     search_term = search.strip() if search else ""
     if search_term:
         pattern = f"%{search_term}%"
@@ -1761,9 +1977,7 @@ def pending_expert_scans(
         )
         query = query.where(search_filter)
         count_query = count_query.where(search_filter)
-    ordered_query = query.order_by(
-        SoilScan.created_at.asc(), SoilScan.id.asc()
-    )
+    ordered_query = query.order_by(SoilScan.created_at.asc(), SoilScan.id.asc())
     if _wants_paginated_response(request, (search_term or None,)):
         scans, metadata = _paginate_query(
             db, ordered_query, count_query, page=page, page_size=page_size
@@ -1790,9 +2004,7 @@ def review_expert_scan(
         )
 
     review_notes = data.rejection_reason or data.review_notes
-    if data.status == "rejected" and (
-        review_notes is None or not review_notes.strip()
-    ):
+    if data.status == "rejected" and (review_notes is None or not review_notes.strip()):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="A rejection reason is required when rejecting a scan",
@@ -1824,8 +2036,7 @@ def review_expert_scan(
                 "Your submitted scanned record has been approved"
                 if data.status == "approved"
                 else (
-                    "Your submitted scanned record has been rejected: "
-                    f"{review_notes}"
+                    f"Your submitted scanned record has been rejected: {review_notes}"
                 )
             ),
             action_route="/my-logs",
@@ -1834,9 +2045,7 @@ def review_expert_scan(
 
     if data.status == "approved":
         heatmap_recipients = db.scalars(select(User)).all()
-        formatted_review_time = scan.reviewed_at.strftime(
-            "%B %d, %Y at %I:%M %p UTC"
-        )
+        formatted_review_time = scan.reviewed_at.strftime("%B %d, %Y at %I:%M %p UTC")
         heatmap_message = (
             f"SoilDex has updated the heatmap ({formatted_review_time}). Check it out."
         )
@@ -1920,9 +2129,7 @@ def cabadbaran_heatmap(
         month=month,
         week=week,
     )
-    reviewed_or_created_at = func.coalesce(
-        SoilScan.reviewed_at, SoilScan.created_at
-    )
+    reviewed_or_created_at = func.coalesce(SoilScan.reviewed_at, SoilScan.created_at)
     cabadbaran = WKTElement("POINT(125.5347 9.1228)", srid=4326)
     filters = [
         SoilScan.submission_status == "approved",
@@ -1962,14 +2169,10 @@ def cabadbaran_heatmap(
             else None
         )
         display_score = (
-            crop_rating["score"]
-            if crop_rating is not None
-            else overall_score
+            crop_rating["score"] if crop_rating is not None else overall_score
         )
         display_grade = (
-            crop_rating["grade"]
-            if crop_rating is not None
-            else overall_grade
+            crop_rating["grade"] if crop_rating is not None else overall_grade
         )
         stored_crop = resolve_crop(scan.crop_type or scan.plant)
         response_scans.append(
@@ -2091,9 +2294,7 @@ def _heatmap_time_bounds(
         )
 
     start_bound = _parse_heatmap_bound(start_date, label="start_date")
-    end_bound = _parse_heatmap_bound(
-        end_date, label="end_date", is_end=True
-    )
+    end_bound = _parse_heatmap_bound(end_date, label="end_date", is_end=True)
     if start_bound is not None and end_bound is not None:
         if start_bound >= end_bound:
             raise HTTPException(
@@ -2116,14 +2317,10 @@ def _heatmap_time_bounds(
             1 if month_start_date.month == 12 else 0
         )
         next_month_number = (
-            1
-            if month_start_date.month == 12
-            else month_start_date.month + 1
+            1 if month_start_date.month == 12 else month_start_date.month + 1
         )
         next_month = date(next_month_year, next_month_number, 1)
-        month_start = datetime.combine(
-            month_start_date, time.min, tzinfo=timezone.utc
-        )
+        month_start = datetime.combine(month_start_date, time.min, tzinfo=timezone.utc)
         month_end = datetime.combine(next_month, time.min, tzinfo=timezone.utc)
         start_bound = max(filter(None, (start_bound, month_start)), default=None)
         end_bound = min(filter(None, (end_bound, month_end)), default=None)
@@ -2143,9 +2340,7 @@ def _heatmap_time_bounds(
                 status_code=400, detail="week must be a valid ISO week."
             ) from error
         week_end_date = week_start_date + timedelta(days=7)
-        week_start = datetime.combine(
-            week_start_date, time.min, tzinfo=timezone.utc
-        )
+        week_start = datetime.combine(week_start_date, time.min, tzinfo=timezone.utc)
         week_end = datetime.combine(week_end_date, time.min, tzinfo=timezone.utc)
         start_bound = max(filter(None, (start_bound, week_start)), default=None)
         end_bound = min(filter(None, (end_bound, week_end)), default=None)
@@ -2153,9 +2348,7 @@ def _heatmap_time_bounds(
     if selected_window in ("6m", "12m"):
         window_start = _subtract_months(now, 6 if selected_window == "6m" else 12)
         start_bound = max(filter(None, (start_bound, window_start)), default=None)
-    elif not selected_window and not any(
-        (start_date, end_date, month, week)
-    ):
+    elif not selected_window and not any((start_date, end_date, month, week)):
         start_bound = _subtract_months(now, 12)
 
     return start_bound, end_bound

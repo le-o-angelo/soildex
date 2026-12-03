@@ -30,6 +30,9 @@ class SoilSampleReading {
     if (longitudeValue != null) {
       _validateRange(longitudeValue, 'longitude', -180, 180);
     }
+    if ((latitudeValue == null) != (longitudeValue == null)) {
+      throw ArgumentError('Latitude and longitude must be provided together.');
+    }
   }
 
   final double ph;

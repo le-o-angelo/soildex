@@ -21,29 +21,23 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
 
   List<SoilScanRecord> _scans = const [];
   int _page = 1;
+  int _total = 0;
+  int _totalPages = 0;
+  bool _hasNext = false;
+  bool _hasPrev = false;
   bool _loading = true;
   String? _error;
   final Set<int> _submittingScanIds = {};
-
-  int get _totalPages {
-    final totalPages = (_scans.length + _pageSize - 1) ~/ _pageSize;
-    return totalPages == 0 ? 1 : totalPages;
-  }
-
-  List<SoilScanRecord> get _currentPageScans {
-    final start = (_page - 1) * _pageSize;
-    return _scans.skip(start).take(_pageSize).toList();
-  }
 
   Widget _paginationControls() {
     return PaginationControls(
       page: _page,
       totalPages: _totalPages,
-      total: _scans.length,
-      hasNext: _page < _totalPages,
-      hasPrev: _page > 1,
+      total: _total,
+      hasNext: _hasNext,
+      hasPrev: _hasPrev,
       loading: _loading,
-      onPageChanged: (page) => setState(() => _page = page),
+      onPageChanged: (page) => _loadScans(page: page),
     );
   }
 
@@ -53,19 +47,27 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
     _loadScans();
   }
 
-  Future<void> _loadScans() async {
+  Future<void> _loadScans({int? page}) async {
+    final requestedPage = page ?? _page;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final scans = await ApiService.instance.fetchScans();
+      final result = await ApiService.instance.fetchScansPage(
+        page: requestedPage,
+        pageSize: _pageSize,
+      );
       if (!mounted) {
         return;
       }
       setState(() {
-        _scans = scans;
-        _page = _page.clamp(1, _totalPages).toInt();
+        _scans = result.items;
+        _page = result.page;
+        _total = result.total;
+        _totalPages = result.totalPages;
+        _hasNext = result.hasNext;
+        _hasPrev = result.hasPrev;
         _loading = false;
       });
     } catch (error) {
@@ -156,7 +158,7 @@ class _PreviousLogsScreenState extends State<PreviousLogsScreen> {
                     ),
                   )
                 else
-                  for (final scan in _currentPageScans)
+                  for (final scan in _scans)
                     Card(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,

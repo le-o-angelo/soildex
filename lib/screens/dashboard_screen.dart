@@ -3,11 +3,14 @@ import 'package:flutter/material.dart';
 import '../models/soil_models.dart';
 import '../services/api_service.dart';
 import '../widgets/soil_widgets.dart';
+import '../widgets/survey_prompt_card.dart';
+import 'admin_survey_analytics_screen.dart';
 import 'admin_logs_screen.dart';
 import 'audit_trail_screen.dart';
 import 'cabadbaran_heatmap_screen.dart';
 import 'expert_review_queue_screen.dart';
 import 'issue_logs_screen.dart';
+import 'methodology_screen.dart';
 import 'notification_feed_sheet.dart';
 import 'previous_logs_screen.dart';
 import 'report_issue_dialog.dart';
@@ -235,6 +238,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           _dashboardHeader(user),
                           const SizedBox(height: 12),
                           _dashboardActions(),
+                          const SizedBox(height: 12),
+                          _methodologyShortcut(),
+                          const SizedBox(height: 12),
+                          const SurveyPromptCard(),
                           const SizedBox(height: 16),
                           const CabadbaranHeatmapScreen(embedded: true),
                           if (_notificationError != null) ...[
@@ -301,6 +308,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               subtitle:
                                   'Review audited transactions across the app.',
                               onTap: () => _open(const AuditTrailScreen()),
+                            ),
+                            const SizedBox(height: 8),
+                            _ShortcutTile(
+                              icon: Icons.poll_outlined,
+                              title: 'Survey Analytics',
+                              subtitle:
+                                  'Review user feedback and survey settings.',
+                              onTap: () =>
+                                  _open(const AdminSurveyAnalyticsScreen()),
                             ),
                           ],
                           if (canReview) ...[
@@ -620,6 +636,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       () => _open(const AuditTrailScreen()),
                       compact: compactRail,
                     ),
+                    _desktopNavigationTile(
+                      Icons.poll_outlined,
+                      'Survey Analytics',
+                      () => _open(const AdminSurveyAnalyticsScreen()),
+                      compact: compactRail,
+                    ),
                   ],
                   if (canReview) ...[
                     if (!compactRail)
@@ -657,6 +679,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     compact: compactRail,
                   ),
                   _desktopNavigationTile(
+                    Icons.info_outline,
+                    'Methodology & Model',
+                    () => _open(const MethodologyScreen()),
+                    compact: compactRail,
+                  ),
+                  _desktopNavigationTile(
                     Icons.flag_outlined,
                     'Report an Issue',
                     _reportIssue,
@@ -691,6 +719,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   _dashboardHeader(user),
                   const SizedBox(height: 12),
                   _dashboardActions(),
+                  const SizedBox(height: 12),
+                  _methodologyShortcut(),
+                  const SizedBox(height: 12),
+                  const SurveyPromptCard(),
                   const SizedBox(height: 16),
                   const CabadbaranHeatmapScreen(embedded: true),
                   if (_error != null) ...[
@@ -893,6 +925,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ],
         );
       },
+    );
+  }
+
+  Widget _methodologyShortcut() {
+    return Card(
+      child: ListTile(
+        leading: const Icon(Icons.model_training_outlined),
+        title: const Text('How SoilDex works'),
+        subtitle: const Text('Methodology, crop ratings, and model details'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => _open(const MethodologyScreen()),
+      ),
     );
   }
 

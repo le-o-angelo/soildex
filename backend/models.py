@@ -7,12 +7,14 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     String,
     Text,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from geoalchemy2 import Geography
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -26,6 +28,10 @@ class User(Base):
             "role IN ('user', 'expert', 'admin')",
             name="ck_users_role",
         ),
+        Index(
+            "ix_users_registration_order",
+            "registration_order",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -35,6 +41,7 @@ class User(Base):
     role: Mapped[str] = mapped_column(
         String(20), default="user", server_default="user", nullable=False
     )
+    registration_order: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -74,11 +81,9 @@ class SoilScan(Base):
     temperature: Mapped[float] = mapped_column(Float, nullable=False)
     plant: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     crop_type: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
-    plant_category: Mapped[Optional[str]] = mapped_column(
-        String(20), nullable=True
-    )
+    plant_category: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     crop_ratings: Mapped[dict[str, Any]] = mapped_column(
-        JSON, nullable=False, default=dict
+        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
     )
     latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -188,3 +193,115 @@ class IssueReport(Base):
     reporter: Mapped["User"] = relationship(foreign_keys=[reporter_id])
     scan: Mapped[Optional["SoilScan"]] = relationship(foreign_keys=[scan_id])
     resolver: Mapped[Optional["User"]] = relationship(foreign_keys=[resolved_by])
+
+
+class SurveySettings(Base):
+    __tablename__ = "survey_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    accept_new_survey_responses: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    next_registration_order: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
+    updated_by: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class SurveyInvitation(Base):
+    __tablename__ = "survey_invitations"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'dismissed', 'submitted')",
+            name="ck_survey_invitations_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+        index=True,
+    )
+    scan_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("soil_scans.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    status: Mapped[str] = mapped_column(
+        String(20), default="pending", server_default="pending", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class SurveyResponse(Base):
+    __tablename__ = "survey_responses"
+    __table_args__ = (
+        CheckConstraint(
+            "scan_flow_ease BETWEEN 1 AND 5",
+            name="ck_survey_scan_flow_ease",
+        ),
+        CheckConstraint(
+            "ranking_clarity BETWEEN 1 AND 5",
+            name="ck_survey_ranking_clarity",
+        ),
+        CheckConstraint(
+            "map_usability BETWEEN 1 AND 5",
+            name="ck_survey_map_usability",
+        ),
+        CheckConstraint(
+            "decision_usefulness BETWEEN 1 AND 5",
+            name="ck_survey_decision_usefulness",
+        ),
+        CheckConstraint(
+            "overall_satisfaction BETWEEN 1 AND 5",
+            name="ck_survey_overall_satisfaction",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    invitation_id: Mapped[int] = mapped_column(
+        ForeignKey("survey_invitations.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+        index=True,
+    )
+    scan_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("soil_scans.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    scan_flow_ease: Mapped[int] = mapped_column(Integer, nullable=False)
+    ranking_clarity: Mapped[int] = mapped_column(Integer, nullable=False)
+    map_usability: Mapped[int] = mapped_column(Integer, nullable=False)
+    decision_usefulness: Mapped[int] = mapped_column(Integer, nullable=False)
+    overall_satisfaction: Mapped[int] = mapped_column(Integer, nullable=False)
+    comment: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    submitted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )

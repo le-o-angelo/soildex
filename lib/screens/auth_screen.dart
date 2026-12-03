@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
@@ -76,6 +78,9 @@ class _AuthScreenState extends State<AuthScreen> {
 
   String? _passwordValidationMessage(String? value) {
     if (value == null || value.isEmpty) return 'Enter your password.';
+    if (utf8.encode(value).length > 72) {
+      return 'Password cannot exceed 72 UTF-8 bytes.';
+    }
     final missing = _passwordRequirements
         .where((requirement) => !requirement.value)
         .map((requirement) => requirement.key.toLowerCase())
@@ -215,6 +220,7 @@ class _AuthScreenState extends State<AuthScreen> {
                 ],
                 TextFormField(
                   controller: _usernameController,
+                  maxLength: _isRegistering ? 80 : null,
                   textInputAction: _isRegistering
                       ? TextInputAction.next
                       : TextInputAction.next,
@@ -233,6 +239,11 @@ class _AuthScreenState extends State<AuthScreen> {
                     if (_isRegistering && value.trim().length < 3) {
                       return 'Username must be at least 3 characters.';
                     }
+                    if (_isRegistering &&
+                        !RegExp(r'^[A-Za-z0-9._-]{3,80}$')
+                            .hasMatch(value.trim())) {
+                      return 'Use 3 to 80 letters, numbers, dots, underscores, or hyphens.';
+                    }
                     return null;
                   },
                 ),
@@ -240,6 +251,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   const SizedBox(height: 16),
                   TextFormField(
                     controller: _emailController,
+                    maxLength: 255,
                     keyboardType: TextInputType.emailAddress,
                     textInputAction: TextInputAction.next,
                     decoration: const InputDecoration(
@@ -248,7 +260,8 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                     validator: (value) {
                       final email = value?.trim() ?? '';
-                      if (email.isEmpty || !email.contains('@')) {
+                      if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                          .hasMatch(email)) {
                         return 'Enter a valid email address.';
                       }
                       return null;

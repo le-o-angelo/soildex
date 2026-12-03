@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config/api_config.dart';
 import '../models/soil_sample_reading.dart';
 import '../models/soil_models.dart';
+import '../models/survey_models.dart';
 
 class ApiException implements Exception {
   const ApiException(this.message, {this.statusCode});
@@ -150,6 +151,18 @@ class ApiService {
         .toList();
   }
 
+  Future<PageResult<SoilScanRecord>> fetchScansPage({
+    int page = 1,
+    int pageSize = 10,
+  }) {
+    return _fetchPage(
+      '/scans',
+      page: page,
+      pageSize: pageSize,
+      parseItem: SoilScanRecord.fromJson,
+    );
+  }
+
   Future<CropCatalog> fetchCropCatalog() async {
     final response = await _send(
       () => http.get(
@@ -158,6 +171,66 @@ class ApiService {
       ),
     );
     return CropCatalog.fromJson(_decodeMap(response));
+  }
+
+  Future<SurveyStatus> fetchSurveyStatus() async {
+    final response = await _send(
+      () => http.get(
+        Uri.parse('${ApiConfig.baseUrl}/survey/status'),
+        headers: _headers(),
+      ),
+    );
+    return SurveyStatus.fromJson(_decodeMap(response));
+  }
+
+  Future<void> dismissSurvey() async {
+    await _send(
+      () => http.post(
+        Uri.parse('${ApiConfig.baseUrl}/survey/dismiss'),
+        headers: _headers(),
+      ),
+    );
+  }
+
+  Future<void> submitSurveyResponse({
+    required Map<String, int> ratings,
+    String? comment,
+  }) async {
+    final response = await _send(
+      () => http.post(
+        Uri.parse('${ApiConfig.baseUrl}/survey/responses'),
+        headers: _headers(),
+        body: jsonEncode({...ratings, 'comment': comment}),
+      ),
+    );
+    if (_decodeMap(response)['submitted'] != true) {
+      throw const ApiException('The survey response was not saved.');
+    }
+  }
+
+  Future<SurveyAnalytics> fetchSurveyAnalytics() async {
+    final response = await _send(
+      () => http.get(
+        Uri.parse('${ApiConfig.baseUrl}/admin/survey/analytics'),
+        headers: _headers(),
+      ),
+    );
+    return SurveyAnalytics.fromJson(_decodeMap(response));
+  }
+
+  Future<bool> updateSurveyAcceptance(bool accepted) async {
+    final response = await _send(
+      () => http.patch(
+        Uri.parse('${ApiConfig.baseUrl}/admin/survey/settings'),
+        headers: _headers(),
+        body: jsonEncode({'accept_new_survey_responses': accepted}),
+      ),
+    );
+    final data = _decodeMap(response);
+    if (data['accept_new_survey_responses'] != accepted) {
+      throw const ApiException('The survey setting update was not confirmed.');
+    }
+    return accepted;
   }
 
   Future<List<CropRanking>> fetchCropRankings(int scanId) async {
